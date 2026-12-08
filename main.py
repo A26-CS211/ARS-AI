@@ -1,0 +1,557 @@
+import html
+import os
+import re
+from typing import List, Optional
+
+import joblib
+import numpy as np
+import pandas as pd
+from dotenv import load_dotenv
+from fastapi import FastAPI, Header, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    OpenAI,
+    RateLimitError,
+)
+from pydantic import BaseModel, Field
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+# ==============================================================================
+# BLOK 1: KONFIGURASI & INISIALISASI APLIKASI
+# ==============================================================================
+
+load_dotenv()
+
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+SYNC_SECRET_KEY = os.getenv("SYNC_SECRET_KEY", "rahasia-tim-capstone-2026")
+
+MODEL_3D_PATH = "product_recommender_model.joblib"
+MODEL_SERVER_PATH = "server_recommender_model.joblib"
+
+# Inisialisasi client LLM (kompatibel dengan Groq, OpenAI, DeepSeek, OpenRouter)
+llm_client = OpenAI(
+    base_url=LLM_BASE_URL,
+    api_key=LLM_API_KEY or "missing-key",
+    timeout=20.0,  # Batas waktu tunggu respons API AI (detik)
+)
+
+app = FastAPI(
+    title="API AI & Chatbot — PT Andalan Rapih Sejahtera",
+    description=(
+        "REST API untuk rekomendasi produk 3D Printing, konsultasi spesifikasi "
+        "part server on-premise, sinkronisasi katalog, dan asisten virtual Gen-AI."
+    ),
+    version="1.0.0",
+)
+
+# Izinkan akses lintas domain (CORS) agar website frontend dapat memanggil API ini
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ==============================================================================
+# BLOK 2: PEMUATAN ARTEFAK MODEL (3D PRINTING & SLOT PART SERVER)
+# ==============================================================================
+
+
+def load_3d_model(path: str) -> dict:
+    """Memuat artefak TF-IDF dan katalog produk 3D printing dari file .joblib."""
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"Artefak '{path}' tidak ditemukan. Pastikan file sudah berada di folder PYTHON/."
+        )
+    return joblib.load(path)
+
+
+def load_server_model(path: str) -> Optional[dict]:
+    """Memuat artefak model rekomendasi part server jika sudah tersedia."""
+    if not os.path.exists(path):
+        return None
+    return joblib.load(path)
+
+
+# Muat model saat server pertama kali dijalankan
+model_3d_bundle = load_3d_model(MODEL_3D_PATH)
+model_server_bundle = load_server_model(MODEL_SERVER_PATH)
+last_catalog_sync: Optional[str] = None
+
+
+# ==============================================================================
+# BLOK 3: SKEMA VALIDASI DATA (PYDANTIC REQUEST & RESPONSE)
+# ==============================================================================
+
+
+# --- 3A. Skema Rekomendasi Produk 3D Printing ---
+class Recommend3DRequest(BaseModel):
+    query: str = Field(
+        ..., min_length=2, description="Kata kunci atau deskripsi kebutuhan produk 3D"
+    )
+    top_k: int = Field(
+        default=5, ge=1, le=20, description="Jumlah maksimal produk yang ditampilkan"
+    )
+    material: Optional[str] = Field(
+        default=None, description="Filter material opsional (contoh: PLA, PETG)"
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {"query": "fidget spinner unik", "top_k": 3, "material": "PLA"}
+            ]
+        }
+    }
+
+
+class Product3DItem(BaseModel):
+    design_id: str
+    title: str
+    category: str
+    recommended_material: str
+    est_filament_gram: float
+    est_price_idr: float
+    trend_tier: str
+    thumbnail_url: str
+    source_url: str
+    similarity_score: float
+
+
+class Recommend3DResponse(BaseModel):
+    status: str = "success"
+    total_found: int
+    recommendations: List[Product3DItem]
+
+
+# --- 3B. Skema Slot Rekomendasi Part Server On-Premise ---
+class RecommendServerRequest(BaseModel):
+    use_case: str = Field(
+        ...,
+        min_length=2,
+        description="Kebutuhan utama server (CCTV, NAS, CRM, Web Server)",
+    )
+    budget_idr: Optional[float] = Field(
+        default=None, gt=0, description="Estimasi anggaran klien dalam Rupiah"
+    )
+    notes: Optional[str] = Field(
+        default="",
+        description="Detail tambahan (jumlah kamera CCTV, kapasitas TB, user)",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "use_case": "Server CCTV dan NAS kantor UMKM",
+                    "budget_idr": 15000000,
+                    "notes": "16 kamera IP Full HD, simpan rekaman 30 hari",
+                }
+            ]
+        }
+    }
+
+
+class RecommendServerResponse(BaseModel):
+    status: str
+    model_mode: str
+    use_case: str
+    recommendation_summary: str
+    estimated_specs: dict
+    next_step: str
+
+
+# --- 3C. Skema Sinkronisasi Katalog MakerWorld (15 Kolom dari Tama) ---
+class MakerWorldRecord(BaseModel):
+    design_id: str
+    title: str
+    category: str
+    tags: str
+    downloads: int
+    likes: int
+    makes_count: int
+    est_filament_gram: float
+    thumbnail_url: str
+    source_url: str
+    recommended_material: str
+    est_price_idr: float
+    trending_score: float
+    trend_tier: str
+    search_corpus: str
+
+
+class SyncMakerWorldRequest(BaseModel):
+    updated_at: str = Field(
+        ..., description="Timestamp pembaruan data dari skrip Data Science"
+    )
+    records: List[MakerWorldRecord] = Field(
+        ..., min_length=1, description="Daftar 15 kolom produk katalog"
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "updated_at": "2026-12-08 12:38:00",
+                    "records": [
+                        {
+                            "design_id": "MW-3714143",
+                            "title": "Ultimate Arc Gyro Spinner Fidget (Print in place)",
+                            "category": "General",
+                            "tags": "fidget, fidget toy, gyro, spinner, print in place",
+                            "downloads": 1105,
+                            "likes": 206,
+                            "makes_count": 767,
+                            "est_filament_gram": 40.0,
+                            "thumbnail_url": "https://makerworld.bblmw.com/example.jpg",
+                            "source_url": "https://makerworld.com/en/models/3714143",
+                            "recommended_material": "PLA",
+                            "est_price_idr": 65000.0,
+                            "trending_score": 100.0,
+                            "trend_tier": "Viral",
+                            "search_corpus": "Ultimate Arc Gyro Spinner Fidget General fidget toy",
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+
+
+class SyncMakerWorldResponse(BaseModel):
+    status: str = "success"
+    message: str
+    updated_at: str
+    total_records: int
+
+
+# --- 3D. Skema Chatbot Asisten Virtual Gen-AI ---
+class ChatRequest(BaseModel):
+    message: str = Field(
+        ..., min_length=1, max_length=1000, description="Pesan pertanyaan dari pengguna"
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "message": "Halo, berapa estimasi harga cetak 3D fidget spinner dan bagaimana alur pemesanannya?"
+                }
+            ]
+        }
+    }
+
+
+class ChatResponse(BaseModel):
+    status: str = "success"
+    reply: str
+    model_used: str
+
+
+# ==============================================================================
+# BLOK 4: FUNGSI INTI (PREPROCESSING, REKOMENDASI, & LLM MODULAR)
+# ==============================================================================
+
+SYSTEM_PROMPT = """
+Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusahaan penyedia layanan **IT Solution** dan **3D Printing** yang berfokus membantu pelaku UMKM hingga skala enterprise/IoT.
+
+### INFORMASI RESMI PERUSAHAAN (BASIS PENGETAHUAN)
+1. **Layanan IT Solution:**
+   - Konsultasi kebutuhan teknis klien (seperti server CCTV, NAS, dan CRM).
+   - Merekomendasikan spesifikasi server *on-premise* (lebih hemat biaya jangka panjang dibanding *cloud*) serta bantuan pemilihan rekomendasi *part* server.
+2. **Layanan 3D Printing:**
+   - Jasa cetak 3D *custom* (menggunakan material PLA dan PETG), fitur *Slicer* 3D model di website, serta rekomendasi desain produk 3D printing dari katalog kami.
+3. **Alur Pemesanan, Garansi & Support:**
+   - Alur kerja sama: Konsultasi kebutuhan teknis -> negosiasi biaya & penandatanganan MoU -> pembayaran bertahap (**DP 40%-50%** sesuai prioritas pengadaan barang, pelunasan di akhir).
+   - Layanan purna jual: **Garansi 1 bulan** setelah selesai pengerjaan, serta opsi langganan ***technical support*** mulai dari **Rp2.000.000/bulan** (menyesuaikan skala infrastruktur).
+4. **Kontak Konsultasi Lanjutan / PIC Resmi:**
+   - **Ali Akbar Rafsanjani M.** (Komisaris) — WhatsApp: **+62 878-407-14411** | Email: **rafsanjaniali8@gmail.com**.
+
+### ATURAN JAWABAN & GUARDRAIL (WAJIB DIPATUHI)
+- **Gaya Bahasa:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, dan mudah dipahami pelaku UMKM.
+- **Akurasi Data (Anti-Halusinasi):** Jika pengguna menanyakan produk atau harga 3D printing, HANYA rekomendasikan produk yang tercantum pada bagian `[KONTEKS KATALOG TERKAIT]`. Jangan pernah mengarang harga, promo, atau layanan di luar informasi resmi di atas.
+- **Arahkan Negosiasi:** Untuk negosiasi harga akhir, pembuatan MoU, atau konsultasi proyek kompleks, arahkan pengguna menghubungi kontak PIC resmi di atas.
+- **BATASAN TOPIK KETAT (GUARDRAIL):** Anda HANYA boleh menjawab pertanyaan seputar **PT Andalan Rapih Sejahtera**, **IT Solution / Server / Jaringan**, dan **3D Printing**. Jika pengguna bertanya di luar topik tersebut (misalnya resep masakan, politik, kesehatan, tugas kuliah koding, gosip, kripto, olahraga, hiburan), tolak dengan sopan dalam 1-2 kalimat singkat dan tawarkan bantuan terkait layanan perusahaan.
+""".strip()
+
+
+def clean_query(text: str) -> str:
+    """Membersihkan karakter HTML, simbol, dan spasi berlebih pada teks."""
+    cleaned = html.unescape(str(text)).lower()
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def search_3d_catalog(
+    query: str, top_k: int = 5, material: Optional[str] = None
+) -> List[dict]:
+    """Mencari produk 3D printing paling relevan berdasarkan kemiripan TF-IDF."""
+    q_clean = clean_query(query)
+    if not q_clean:
+        return []
+
+    vectorizer = model_3d_bundle["vectorizer"]
+    tfidf_matrix = model_3d_bundle["tfidf_matrix"]
+    catalog_df = model_3d_bundle["catalog_df"]
+
+    q_vec = vectorizer.transform([q_clean])
+    sim_scores = cosine_similarity(q_vec, tfidf_matrix).flatten()
+    ranked_indices = np.argsort(sim_scores)[::-1]
+
+    results = []
+    for idx in ranked_indices:
+        score = float(sim_scores[idx])
+        if score <= 0:
+            continue
+
+        row = catalog_df.iloc[idx]
+        rec_mat = str(row.get("recommended_material", row.get("material", "PLA")))
+        if material and rec_mat.lower() != material.strip().lower():
+            continue
+
+        filament_val = row.get("est_filament_gram", row.get("filament_gram", 0.0))
+        price_val = row.get("est_price_idr", row.get("price_idr", 0.0))
+
+        results.append(
+            {
+                "design_id": str(row.get("design_id", f"ITEM-{idx}")),
+                "title": str(row.get("title", "Produk 3D Printing")),
+                "category": str(row.get("category", "General")),
+                "recommended_material": rec_mat,
+                "est_filament_gram": (
+                    0.0 if pd.isna(filament_val) else float(filament_val)
+                ),
+                "est_price_idr": 0.0 if pd.isna(price_val) else float(price_val),
+                "trend_tier": str(row.get("trend_tier", "Standard")),
+                "thumbnail_url": (
+                    ""
+                    if pd.isna(row.get("thumbnail_url"))
+                    else str(row.get("thumbnail_url", ""))
+                ),
+                "source_url": (
+                    ""
+                    if pd.isna(row.get("source_url"))
+                    else str(row.get("source_url", ""))
+                ),
+                "similarity_score": round(score, 4),
+            }
+        )
+
+        if len(results) >= top_k:
+            break
+
+    return results
+
+
+def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerResponse:
+    """
+    Slot khusus rekomendasi part server on-premise.
+    Jika file 'server_recommender_model.joblib' sudah tersedia, logika model ML
+    dapat langsung dipanggil di blok pertama fungsi ini.
+    """
+    if model_server_bundle is not None:
+        # TODO: Sambungkan prediksi dari model_server_bundle setelah notebook server selesai
+        pass
+
+    return RecommendServerResponse(
+        status="success",
+        model_mode="slot_siap_integrasi_ml",
+        use_case=req.use_case,
+        recommendation_summary=(
+            f"Rekomendasi awal arsitektur server on-premise untuk kebutuhan '{req.use_case}'. "
+            "Sistem siap dihubungkan dengan model ML rekomendasi part server."
+        ),
+        estimated_specs={
+            "tipe_server": "Tower / Rackmount On-Premise",
+            "prosesor": "Intel Xeon E-Series / AMD EPYC Entry",
+            "memori_ram": "16 GB - 32 GB ECC DDR4",
+            "penyimpanan": "SSD NVMe (OS/Aplikasi) + HDD Enterprise RAID-1 (Data/Rekaman)",
+            "estimasi_budget_input": req.budget_idr,
+            "catatan_klien": req.notes or "-",
+        },
+        next_step="Hubungi PIC Ali Akbar Rafsanjani M. (+62 878-407-14411) untuk penawaran detail part & MoU.",
+    )
+
+
+def generate_llm_reply(user_message: str, catalog_context: str) -> str:
+    """Memanggil API LLM secara modular dengan penanganan timeout & batas kuota."""
+    if not LLM_API_KEY or LLM_API_KEY == "ISI_GROQ_API_KEY_KAMU_DI_SINI":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Konfigurasi LLM_API_KEY belum diatur pada server (.env).",
+        )
+
+    augmented_prompt = (
+        f"[KONTEKS KATALOG TERKAIT]\n{catalog_context}\n\n"
+        f"[PERTANYAAN PENGGUNA]\n{user_message}"
+    )
+
+    try:
+        completion = llm_client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": augmented_prompt},
+            ],
+            temperature=0.2,
+            max_tokens=600,
+        )
+        return completion.choices[0].message.content.strip()
+
+    except RateLimitError:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                "Kuota layanan AI sedang mencapai batas sementara. "
+                "Silakan coba beberapa saat lagi atau hubungi WhatsApp PIC di +62 878-407-14411."
+            ),
+        )
+    except APITimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Layanan AI membutuhkan waktu terlalu lama untuk merespons. Silakan ulangi pertanyaan Anda.",
+        )
+    except (APIConnectionError, APIStatusError, Exception) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Layanan asisten virtual sedang mengalami gangguan teknis ({type(exc).__name__}).",
+        )
+
+
+# ==============================================================================
+# BLOK 5: DAFTAR ENDPOINT REST API
+# ==============================================================================
+
+
+@app.get("/", tags=["Health Check"])
+def health_check():
+    """Memeriksa status server, jumlah katalog aktif, dan kesiapan model."""
+    return {
+        "status": "online",
+        "service": "PT Andalan Rapih Sejahtera AI Backend",
+        "llm_model": LLM_MODEL,
+        "catalog_3d_count": len(model_3d_bundle["catalog_df"]),
+        "server_recommender_loaded": model_server_bundle is not None,
+        "last_catalog_sync": last_catalog_sync,
+    }
+
+
+@app.post("/api/recommend/3d", response_model=Recommend3DResponse, tags=["Rekomendasi"])
+def endpoint_recommend_3d(payload: Recommend3DRequest):
+    """Memberikan rekomendasi produk 3D printing berdasarkan kemiripan kata kunci."""
+    clean_text = clean_query(payload.query)
+    if not clean_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Kata kunci pencarian tidak valid atau hanya berisi karakter simbol.",
+        )
+
+    items = search_3d_catalog(
+        query=clean_text,
+        top_k=payload.top_k,
+        material=payload.material,
+    )
+    return Recommend3DResponse(
+        total_found=len(items),
+        recommendations=items,
+    )
+
+
+@app.post(
+    "/api/recommend/server",
+    response_model=RecommendServerResponse,
+    tags=["Rekomendasi"],
+)
+def endpoint_recommend_server(payload: RecommendServerRequest):
+    """Slot endpoint untuk rekomendasi spesifikasi dan part server on-premise."""
+    return recommend_server_parts(payload)
+
+
+@app.post(
+    "/api/sync-makerworld",
+    response_model=SyncMakerWorldResponse,
+    tags=["Sinkronisasi Data"],
+)
+def endpoint_sync_makerworld(
+    payload: SyncMakerWorldRequest,
+    x_sync_key: str = Header(default="", alias="X-Sync-Key"),
+):
+    """Menerima pembaruan 15 kolom katalog dari tim Data Science dan melatih ulang TF-IDF."""
+    global model_3d_bundle, last_catalog_sync
+
+    if x_sync_key != SYNC_SECRET_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Header X-Sync-Key tidak valid atau tidak disertakan.",
+        )
+
+    new_df = pd.DataFrame([record.model_dump() for record in payload.records])
+    corpus_clean = new_df["search_corpus"].fillna("").apply(clean_query)
+
+    new_vectorizer = TfidfVectorizer(ngram_range=(1, 2), max_features=5000)
+    new_tfidf_matrix = new_vectorizer.fit_transform(corpus_clean)
+
+    updated_bundle = {
+        "vectorizer": new_vectorizer,
+        "tfidf_matrix": new_tfidf_matrix,
+        "catalog_df": new_df,
+    }
+    joblib.dump(updated_bundle, MODEL_3D_PATH)
+
+    model_3d_bundle = updated_bundle
+    last_catalog_sync = payload.updated_at
+
+    return SyncMakerWorldResponse(
+        message="Katalog produk 3D printing dan matriks TF-IDF berhasil diperbarui.",
+        updated_at=payload.updated_at,
+        total_records=len(new_df),
+    )
+
+
+@app.post("/api/chat", response_model=ChatResponse, tags=["Chatbot Gen-AI"])
+def endpoint_chat(payload: ChatRequest):
+    """Menjawab pertanyaan pelanggan seputar IT Solution dan 3D Printing dengan grounding katalog."""
+    user_text = payload.message.strip()
+    if not user_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Pesan pertanyaan tidak boleh kosong.",
+        )
+
+    matched_products = search_3d_catalog(query=user_text, top_k=3)
+    if matched_products:
+        catalog_context = "\n".join(
+            f"- {p['title']} (ID: {p['design_id']}, Material: {p['recommended_material']}, "
+            f"Estimasi Harga: Rp{int(p['est_price_idr']):,}, Tren: {p['trend_tier']})"
+            for p in matched_products
+        )
+    else:
+        catalog_context = (
+            "Tidak ditemukan produk spesifik yang cocok di katalog saat ini."
+        )
+
+    reply_text = generate_llm_reply(
+        user_message=user_text, catalog_context=catalog_context
+    )
+    return ChatResponse(
+        reply=reply_text,
+        model_used=LLM_MODEL,
+    )
+
+
+# ==============================================================================
+# BLOK 6: ENTRY POINT SERVER
+# ==============================================================================
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
