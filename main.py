@@ -377,7 +377,7 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
         server_data_dir = os.path.join(os.path.dirname(__file__), "server_data")
         if server_data_dir not in sys.path:
             sys.path.insert(0, server_data_dir)
-        import recommender as server_recommender
+        from server_data import recommender as server_recommender
 
         raw_text = f"{req.use_case} {req.notes or ''}".strip()
         cleaned = clean_query(raw_text)
