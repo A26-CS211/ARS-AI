@@ -1,6 +1,7 @@
 import html
 import os
 import re
+import sys
 from typing import List, Optional
 
 import joblib
@@ -354,13 +355,120 @@ def search_3d_catalog(
 def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerResponse:
     """
     Slot khusus rekomendasi part server on-premise.
-    Jika file 'server_recommender_model.joblib' sudah tersedia, logika model ML
-    dapat langsung dipanggil di blok pertama fungsi ini.
+    Menghubungkan model klasifikasi TF-IDF + Logistic Regression (.joblib)
+    dengan mesin rekomendasi dan kompatibilitas dari folder server_data/.
     """
     if model_server_bundle is not None:
-        # TODO: Sambungkan prediksi dari model_server_bundle setelah notebook server selesai
-        pass
+        server_data_dir = os.path.join(os.path.dirname(__file__), "server_data")
+        if server_data_dir not in sys.path:
+            sys.path.insert(0, server_data_dir)
+        import recommender as server_recommender
 
+        raw_text = f"{req.use_case} {req.notes or ''}".strip()
+        cleaned = clean_query(raw_text)
+
+        classifier = model_server_bundle["classifier"]
+        catalog_df = model_server_bundle["catalog_df"]
+        template_req = model_server_bundle.get("template_req", {})
+
+        pred_use_case = str(classifier.predict([cleaned])[0])
+        confidence = float(np.max(classifier.predict_proba([cleaned])[0]))
+
+        # Tangani input di luar cakupan server atau butuh klarifikasi
+        if (
+            pred_use_case in ["di_luar_cakupan", "perlu_klarifikasi"]
+            or confidence < 0.45
+        ):
+            return RecommendServerResponse(
+                status=(
+                    pred_use_case
+                    if pred_use_case in ["di_luar_cakupan", "perlu_klarifikasi"]
+                    else "perlu_klarifikasi"
+                ),
+                model_mode="ml_tfidf_logreg_v1",
+                use_case=pred_use_case,
+                recommendation_summary=(
+                    "Permintaan berada di luar cakupan perakitan server on-premise "
+                    "atau memerlukan detail kebutuhan teknis lebih lanjut."
+                ),
+                estimated_specs={
+                    "predicted_use_case": pred_use_case,
+                    "confidence": round(confidence, 4),
+                    "estimasi_budget_input": req.budget_idr,
+                    "catatan_klien": req.notes or "-",
+                },
+                next_step="Hubungi PIC Ali Akbar Rafsanjani M. (+62 878-407-14411) untuk konsultasi detail kebutuhan server.",
+            )
+
+        # Bangun parameter input untuk recommender.recommend(req_data, catalog_df)
+        req_data = dict(template_req)
+        req_data["request_id"] = "API-REQ"
+        req_data["request_text"] = raw_text
+        req_data["use_case"] = pred_use_case
+
+        if req.budget_idr is not None and "budget_idr" in req_data:
+            req_data["budget_idr"] = req.budget_idr
+        if "condition_pref" in req_data:
+            req_data["condition_pref"] = (
+                "new_only"
+                if ("baru semua" in cleaned or "part baru" in cleaned)
+                else "any"
+            )
+
+        hasil = server_recommender.recommend(req_data, catalog_df)
+
+        # Petakan kode part (CPU-007, dll.) ke nama part di catalog_df agar informatif
+        part_lookup = {}
+        if "part_id" in catalog_df.columns:
+            part_lookup = catalog_df.set_index("part_id").to_dict(orient="index")
+
+        daftar_part = []
+        for part_id, qty in hasil.get("config", []):
+            info = part_lookup.get(part_id, {})
+            nama_part = (
+                info.get("name")
+                or info.get("part_name")
+                or info.get("model")
+                or part_id
+            )
+            kategori = info.get("category") or info.get("type") or "-"
+            harga_satuan = info.get("price_idr", 0)
+            daftar_part.append(
+                {
+                    "part_id": part_id,
+                    "category": kategori,
+                    "name": nama_part,
+                    "qty": qty,
+                    "subtotal_idr": harga_satuan * qty if pd.notna(harga_satuan) else 0,
+                }
+            )
+
+        total_harga = hasil.get("total_price_idr", 0)
+        return RecommendServerResponse(
+            status=str(hasil.get("status", "success")),
+            model_mode="ml_tfidf_logreg_v1",
+            use_case=pred_use_case,
+            recommendation_summary=(
+                f"Rekomendasi rakitan server '{pred_use_case}' ({hasil.get('form', 'tower')}, "
+                f"tier {hasil.get('tier', 'seimbang')}) dengan estimasi total Rp {total_harga:,.0f}. "
+                f"{hasil.get('storage_desc', '')}"
+            ).strip(),
+            estimated_specs={
+                "predicted_use_case": pred_use_case,
+                "confidence": round(confidence, 4),
+                "form_factor": hasil.get("form"),
+                "tier": hasil.get("tier"),
+                "storage_layout": hasil.get("storage_desc"),
+                "estimasi_daya_watt": hasil.get("load_w"),
+                "total_estimasi_idr": total_harga,
+                "estimasi_budget_input": req.budget_idr,
+                "daftar_komponen": daftar_part,
+                "warnings": hasil.get("warnings", []),
+            },
+            next_step="Hubungi PIC Ali Akbar Rafsanjani M. (+62 878-407-14411) untuk penawaran detail part & MoU.",
+        )
+
+    # Fallback jika file server_recommender_model.joblib belum ditemukan
     return RecommendServerResponse(
         status="success",
         model_mode="slot_siap_integrasi_ml",
