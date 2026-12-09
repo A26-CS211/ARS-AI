@@ -32,8 +32,15 @@ LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 SYNC_SECRET_KEY = os.getenv("SYNC_SECRET_KEY", "rahasia-tim-capstone-2026")
 
+# Kontak PIC dibaca dari .env agar tidak terekspos mentah di repositori publik
+PIC_NAME = os.getenv("PIC_NAME", "Ali Akbar Rafsanjani M.")
+PIC_ROLE = os.getenv("PIC_ROLE", "Komisaris")
+PIC_WHATSAPP = os.getenv("PIC_WHATSAPP", "[WHATSAPP_PIC_RESMI]")
+PIC_EMAIL = os.getenv("PIC_EMAIL", "[EMAIL_PIC_RESMI]")
+
 MODEL_3D_PATH = "product_recommender_model.joblib"
 MODEL_SERVER_PATH = "server_recommender_model.joblib"
+MODEL_INTENT_PATH = "intent_classifier_model.joblib"
 
 # Inisialisasi client LLM (kompatibel dengan Groq, OpenAI, DeepSeek, OpenRouter)
 llm_client = OpenAI(
@@ -62,7 +69,7 @@ app.add_middleware(
 
 
 # ==============================================================================
-# BLOK 2: PEMUATAN ARTEFAK MODEL (3D PRINTING & SLOT PART SERVER)
+# BLOK 2: PEMUATAN ARTEFAK MODEL (3D PRINTING, PART SERVER, & INTENT ROUTER)
 # ==============================================================================
 
 
@@ -70,7 +77,7 @@ def load_3d_model(path: str) -> dict:
     """Memuat artefak TF-IDF dan katalog produk 3D printing dari file .joblib."""
     if not os.path.exists(path):
         raise FileNotFoundError(
-            f"Artefak '{path}' tidak ditemukan. Pastikan file sudah berada di folder PYTHON/."
+            f"Artefak '{path}' tidak ditemukan. Pastikan file berada di folder yang sama dengan main.py."
         )
     return joblib.load(path)
 
@@ -82,9 +89,17 @@ def load_server_model(path: str) -> Optional[dict]:
     return joblib.load(path)
 
 
-# Muat model saat server pertama kali dijalankan
+def load_intent_model(path: str) -> Optional[dict]:
+    """Memuat artefak model klasifikasi intent chatbot jika tersedia."""
+    if not os.path.exists(path):
+        return None
+    return joblib.load(path)
+
+
+# Muat seluruh model saat server pertama kali dijalankan
 model_3d_bundle = load_3d_model(MODEL_3D_PATH)
 model_server_bundle = load_server_model(MODEL_SERVER_PATH)
+model_intent_bundle = load_intent_model(MODEL_INTENT_PATH)
 last_catalog_sync: Optional[str] = None
 
 
@@ -133,7 +148,7 @@ class Recommend3DResponse(BaseModel):
     recommendations: List[Product3DItem]
 
 
-# --- 3B. Skema Slot Rekomendasi Part Server On-Premise ---
+# --- 3B. Skema Rekomendasi Part Server On-Premise ---
 class RecommendServerRequest(BaseModel):
     use_case: str = Field(
         ...,
@@ -170,7 +185,7 @@ class RecommendServerResponse(BaseModel):
     next_step: str
 
 
-# --- 3C. Skema Sinkronisasi Katalog MakerWorld (15 Kolom dari Tama) ---
+# --- 3C. Skema Sinkronisasi Katalog MakerWorld (15 Kolom dari Data Science) ---
 class MakerWorldRecord(BaseModel):
     design_id: str
     title: str
@@ -258,10 +273,10 @@ class ChatResponse(BaseModel):
 
 
 # ==============================================================================
-# BLOK 4: FUNGSI INTI (PREPROCESSING, REKOMENDASI, & LLM MODULAR)
+# BLOK 4: FUNGSI INTI (PREPROCESSING, REKOMENDASI, INTENT ROUTER, & LLM)
 # ==============================================================================
 
-SYSTEM_PROMPT = """
+SYSTEM_PROMPT = f"""
 Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusahaan penyedia layanan **IT Solution** dan **3D Printing** yang berfokus membantu pelaku UMKM hingga skala enterprise/IoT.
 
 ### INFORMASI RESMI PERUSAHAAN (BASIS PENGETAHUAN)
@@ -274,7 +289,7 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
    - Alur kerja sama: Konsultasi kebutuhan teknis -> negosiasi biaya & penandatanganan MoU -> pembayaran bertahap (**DP 40%-50%** sesuai prioritas pengadaan barang, pelunasan di akhir).
    - Layanan purna jual: **Garansi 1 bulan** setelah selesai pengerjaan, serta opsi langganan ***technical support*** mulai dari **Rp2.000.000/bulan** (menyesuaikan skala infrastruktur).
 4. **Kontak Konsultasi Lanjutan / PIC Resmi:**
-   - **Ali Akbar Rafsanjani M.** (Komisaris) — WhatsApp: **+62 878-407-14411** | Email: **rafsanjaniali8@gmail.com**.
+   - **{PIC_NAME}** ({PIC_ROLE}) — WhatsApp: **{PIC_WHATSAPP}** | Email: **{PIC_EMAIL}**.
 
 ### ATURAN JAWABAN & GUARDRAIL (WAJIB DIPATUHI)
 - **Gaya Bahasa:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, dan mudah dipahami pelaku UMKM.
@@ -354,7 +369,7 @@ def search_3d_catalog(
 
 def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerResponse:
     """
-    Slot khusus rekomendasi part server on-premise.
+    Rekomendasi part server on-premise.
     Menghubungkan model klasifikasi TF-IDF + Logistic Regression (.joblib)
     dengan mesin rekomendasi dan kompatibilitas dari folder server_data/.
     """
@@ -397,7 +412,7 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
                     "estimasi_budget_input": req.budget_idr,
                     "catatan_klien": req.notes or "-",
                 },
-                next_step="Hubungi PIC Ali Akbar Rafsanjani M. (+62 878-407-14411) untuk konsultasi detail kebutuhan server.",
+                next_step=f"Hubungi PIC {PIC_NAME} ({PIC_WHATSAPP}) untuk konsultasi detail kebutuhan server.",
             )
 
         # Bangun parameter input untuk recommender.recommend(req_data, catalog_df)
@@ -465,7 +480,7 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
                 "daftar_komponen": daftar_part,
                 "warnings": hasil.get("warnings", []),
             },
-            next_step="Hubungi PIC Ali Akbar Rafsanjani M. (+62 878-407-14411) untuk penawaran detail part & MoU.",
+            next_step=f"Hubungi PIC {PIC_NAME} ({PIC_WHATSAPP}) untuk penawaran detail part & MoU.",
         )
 
     # Fallback jika file server_recommender_model.joblib belum ditemukan
@@ -485,8 +500,30 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
             "estimasi_budget_input": req.budget_idr,
             "catatan_klien": req.notes or "-",
         },
-        next_step="Hubungi PIC Ali Akbar Rafsanjani M. (+62 878-407-14411) untuk penawaran detail part & MoU.",
+        next_step=f"Hubungi PIC {PIC_NAME} ({PIC_WHATSAPP}) untuk penawaran detail part & MoU.",
     )
+
+
+def predict_chat_intent(user_message: str) -> tuple[str, float]:
+    """Memprediksi intent pesan pengguna untuk mengarahkan alur chatbot (5 kelas)."""
+    if model_intent_bundle is None:
+        return "umum_llm", 0.0
+
+    cleaned = clean_query(user_message)
+    if not cleaned:
+        return "di_luar_cakupan", 1.0
+
+    pipeline = model_intent_bundle["model"]
+    threshold = float(model_intent_bundle.get("confidence_threshold", 0.30))
+
+    proba = pipeline.predict_proba([cleaned])[0]
+    best_idx = int(np.argmax(proba))
+    pred_label = str(pipeline.classes_[best_idx])
+    confidence = float(proba[best_idx])
+
+    if confidence < threshold:
+        return "umum_llm", confidence
+    return pred_label, confidence
 
 
 def generate_llm_reply(user_message: str, catalog_context: str) -> str:
@@ -519,7 +556,7 @@ def generate_llm_reply(user_message: str, catalog_context: str) -> str:
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=(
                 "Kuota layanan AI sedang mencapai batas sementara. "
-                "Silakan coba beberapa saat lagi atau hubungi WhatsApp PIC di +62 878-407-14411."
+                f"Silakan coba beberapa saat lagi atau hubungi WhatsApp PIC di {PIC_WHATSAPP}."
             ),
         )
     except APITimeoutError:
@@ -541,13 +578,14 @@ def generate_llm_reply(user_message: str, catalog_context: str) -> str:
 
 @app.get("/", tags=["Health Check"])
 def health_check():
-    """Memeriksa status server, jumlah katalog aktif, dan kesiapan model."""
+    """Memeriksa status server, jumlah katalog aktif, dan kesiapan seluruh model."""
     return {
         "status": "online",
         "service": "PT Andalan Rapih Sejahtera AI Backend",
         "llm_model": LLM_MODEL,
         "catalog_3d_count": len(model_3d_bundle["catalog_df"]),
         "server_recommender_loaded": model_server_bundle is not None,
+        "intent_classifier_loaded": model_intent_bundle is not None,
         "last_catalog_sync": last_catalog_sync,
     }
 
@@ -579,7 +617,7 @@ def endpoint_recommend_3d(payload: Recommend3DRequest):
     tags=["Rekomendasi"],
 )
 def endpoint_recommend_server(payload: RecommendServerRequest):
-    """Slot endpoint untuk rekomendasi spesifikasi dan part server on-premise."""
+    """Endpoint rekomendasi spesifikasi dan part server on-premise."""
     return recommend_server_parts(payload)
 
 
@@ -626,7 +664,7 @@ def endpoint_sync_makerworld(
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["Chatbot Gen-AI"])
 def endpoint_chat(payload: ChatRequest):
-    """Menjawab pertanyaan pelanggan seputar IT Solution dan 3D Printing dengan grounding katalog."""
+    """Menjawab pertanyaan pelanggan dengan routing intent 5 kelas & grounding katalog."""
     user_text = payload.message.strip()
     if not user_text:
         raise HTTPException(
@@ -634,20 +672,59 @@ def endpoint_chat(payload: ChatRequest):
             detail="Pesan pertanyaan tidak boleh kosong.",
         )
 
-    matched_products = search_3d_catalog(query=user_text, top_k=3)
-    if matched_products:
-        catalog_context = "\n".join(
-            f"- {p['title']} (ID: {p['design_id']}, Material: {p['recommended_material']}, "
-            f"Estimasi Harga: Rp{int(p['est_price_idr']):,}, Tren: {p['trend_tier']})"
-            for p in matched_products
-        )
-    else:
-        catalog_context = (
-            "Tidak ditemukan produk spesifik yang cocok di katalog saat ini."
+    intent, _ = predict_chat_intent(user_text)
+
+    # Alur 1: Pertanyaan di luar cakupan bisnis -> tolak sopan langsung (hemat kuota LLM)
+    if intent == "di_luar_cakupan":
+        return ChatResponse(
+            reply=(
+                "Maaf, saya hanya dapat membantu pertanyaan seputar layanan PT Andalan Rapih Sejahtera "
+                "(IT Solution, server on-premise, dan jasa 3D Printing). Ada yang bisa saya bantu terkait layanan kami?"
+            ),
+            model_used=LLM_MODEL,
         )
 
+    # Alur 2: Keluhan atau permintaan kontak pimpinan -> eskalasi langsung ke PIC resmi
+    if intent == "keluhan_pic":
+        return ChatResponse(
+            reply=(
+                "Mohon maaf atas ketidaknyamanan atau kendala yang Anda alami. "
+                "Untuk penanganan keluhan, klaim garansi, maupun negosiasi langsung, silakan hubungi PIC resmi kami:\n"
+                f"- **{PIC_NAME}** ({PIC_ROLE})\n"
+                f"- **WhatsApp:** {PIC_WHATSAPP}\n"
+                f"- **Email:** {PIC_EMAIL}"
+            ),
+            model_used=LLM_MODEL,
+        )
+
+    # Alur 3, 4, 5: Siapkan konteks spesifik sesuai intent sebelum memanggil LLM
+    if intent == "konsultasi_server":
+        catalog_context = (
+            "Fokus layanan IT Solution: server on-premise (CCTV/NVR, NAS, Database/ERP, Web Hosting) "
+            "lebih hemat biaya jangka panjang dibanding cloud. Arahkan klien ke fitur Rekomendasi Part Server di website."
+        )
+    elif intent == "pemesanan_garansi":
+        catalog_context = (
+            "SOP Resmi: Konsultasi -> MoU -> DP 40%-50% & pelunasan akhir -> "
+            "Garansi 1 bulan -> Opsi Technical Support mulai Rp2.000.000/bulan."
+        )
+    else:
+        top_k = 3 if intent == "tanya_produk_3d" else 2
+        matched_products = search_3d_catalog(query=user_text, top_k=top_k)
+        if matched_products:
+            catalog_context = "\n".join(
+                f"- {p['title']} (ID: {p['design_id']}, Material: {p['recommended_material']}, "
+                f"Estimasi Harga: Rp{int(p['est_price_idr']):,}, Tren: {p['trend_tier']})"
+                for p in matched_products
+            )
+        else:
+            catalog_context = (
+                "Tidak ditemukan produk spesifik yang cocok di katalog saat ini."
+            )
+
+    augmented_context = f"[INTENT TERDETEKSI: {intent}]\n{catalog_context}"
     reply_text = generate_llm_reply(
-        user_message=user_text, catalog_context=catalog_context
+        user_message=user_text, catalog_context=augmented_context
     )
     return ChatResponse(
         reply=reply_text,
