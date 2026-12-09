@@ -27,9 +27,11 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 load_dotenv()
 
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+LLM_BASE_URL = os.getenv(
+    "LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+)
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
 SYNC_SECRET_KEY = os.getenv("SYNC_SECRET_KEY", "")
 
 # Kontak PIC dibaca dari .env agar tidak terekspos mentah di repositori publik
@@ -46,7 +48,7 @@ MODEL_INTENT_PATH = os.path.join("models", "intent_classifier_model.joblib")
 llm_client = OpenAI(
     base_url=LLM_BASE_URL,
     api_key=LLM_API_KEY or "missing-key",
-    timeout=20.0,  # Batas waktu tunggu respons API AI (detik)
+    timeout=45.0,  # Batas waktu tunggu respons API AI (detik)
 )
 
 app = FastAPI(
@@ -535,7 +537,7 @@ def predict_chat_intent(user_message: str) -> tuple[str, float]:
 
 def generate_llm_reply(user_message: str, catalog_context: str) -> str:
     """Memanggil API LLM secara modular dengan penanganan timeout & batas kuota."""
-    if not LLM_API_KEY or LLM_API_KEY == "ISI_GROQ_API_KEY_KAMU_DI_SINI":
+    if not LLM_API_KEY or LLM_API_KEY == "ISI_DENGAN_GEMINI_API_KEY_KAMU":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Konfigurasi LLM_API_KEY belum diatur pada server (.env).",
@@ -574,7 +576,7 @@ def generate_llm_reply(user_message: str, catalog_context: str) -> str:
     except (APIConnectionError, APIStatusError, Exception) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Layanan asisten virtual sedang mengalami gangguan teknis ({type(exc).__name__}).",
+            detail=f"Layanan asisten virtual sedang mengalami gangguan teknis ({type(exc).__name__}: {exc}).",
         )
 
 
