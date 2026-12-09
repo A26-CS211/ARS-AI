@@ -30,17 +30,17 @@ load_dotenv()
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
-SYNC_SECRET_KEY = os.getenv("SYNC_SECRET_KEY", "rahasia-tim-capstone-2026")
+SYNC_SECRET_KEY = os.getenv("SYNC_SECRET_KEY", "")
 
 # Kontak PIC dibaca dari .env agar tidak terekspos mentah di repositori publik
-PIC_NAME = os.getenv("PIC_NAME", "Ali Akbar Rafsanjani M.")
-PIC_ROLE = os.getenv("PIC_ROLE", "Komisaris")
+PIC_NAME = os.getenv("PIC_NAME", "[NAMA_PIC_RESMI]")
+PIC_ROLE = os.getenv("PIC_ROLE", "[JABATAN_PIC_RESMI]")
 PIC_WHATSAPP = os.getenv("PIC_WHATSAPP", "[WHATSAPP_PIC_RESMI]")
 PIC_EMAIL = os.getenv("PIC_EMAIL", "[EMAIL_PIC_RESMI]")
 
-MODEL_3D_PATH = "product_recommender_model.joblib"
-MODEL_SERVER_PATH = "server_recommender_model.joblib"
-MODEL_INTENT_PATH = "intent_classifier_model.joblib"
+MODEL_3D_PATH = os.path.join("models", "product_recommender_model.joblib")
+MODEL_SERVER_PATH = os.path.join("models", "server_recommender_model.joblib")
+MODEL_INTENT_PATH = os.path.join("models", "intent_classifier_model.joblib")
 
 # Inisialisasi client LLM (kompatibel dengan Groq, OpenAI, DeepSeek, OpenRouter)
 llm_client = OpenAI(
@@ -320,7 +320,14 @@ def search_3d_catalog(
 
     q_vec = vectorizer.transform([q_clean])
     sim_scores = cosine_similarity(q_vec, tfidf_matrix).flatten()
-    ranked_indices = np.argsort(sim_scores)[::-1]
+
+    # Gabungkan kemiripan (85%) + popularitas (15%) seperti Model 3 di notebook
+    if "norm_trending" in catalog_df.columns:
+        hybrid = 0.85 * sim_scores + 0.15 * catalog_df["norm_trending"].values
+        hybrid = np.where(sim_scores > 0, hybrid, 0.0)
+    else:
+        hybrid = sim_scores
+    ranked_indices = np.argsort(hybrid)[::-1]
 
     results = []
     for idx in ranked_indices:
@@ -633,7 +640,7 @@ def endpoint_sync_makerworld(
     """Menerima pembaruan 15 kolom katalog dari tim Data Science dan melatih ulang TF-IDF."""
     global model_3d_bundle, last_catalog_sync
 
-    if x_sync_key != SYNC_SECRET_KEY:
+    if not SYNC_SECRET_KEY or x_sync_key != SYNC_SECRET_KEY:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Header X-Sync-Key tidak valid atau tidak disertakan.",
