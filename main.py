@@ -642,7 +642,12 @@ def endpoint_sync_makerworld(
     new_df = pd.DataFrame([record.model_dump() for record in payload.records])
     corpus_clean = new_df["search_corpus"].fillna("").apply(clean_query)
 
-    new_vectorizer = TfidfVectorizer(ngram_range=(1, 2), max_features=5000)
+    new_vectorizer = TfidfVectorizer(
+        ngram_range=(1, 2),
+        sublinear_tf=True,
+        stop_words="english",
+        max_features=5000,
+    )
     new_tfidf_matrix = new_vectorizer.fit_transform(corpus_clean)
 
     updated_bundle = {

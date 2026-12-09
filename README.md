@@ -8,10 +8,10 @@ Repositori ini berisi layanan *backend* kecerdasan buatan (AI) berbasis **FastAP
 
 | Modul / Fitur | Endpoint | Status | Keterangan |
 | :--- | :--- | :---: | :--- |
-| **Health Check API** | `GET /` | ✅ Aktif | Mengecek status server, jumlah katalog 3D aktif, & kesiapan model. |
+| **Health Check API** | `GET /` | ✅ Aktif | Mengecek status server, jumlah katalog 3D aktif, & kesiapan seluruh model. |
 | **Rekomendasi Produk 3D** | `POST /api/recommend/3d` | ✅ Aktif | Pencarian produk 3D berbasis TF-IDF & *Cosine Similarity* (`product_recommender_model.joblib`). |
 | **Rekomendasi Part Server** | `POST /api/recommend/server` | ✅ Aktif | Klasifikasi kebutuhan (`TF-IDF Bigram + Logistic Regression`) & perakitan komponen kompatibel (`server_recommender_model.joblib`). |
-| **Chatbot Gen-AI (Grounded)** | `POST /api/chat` | ✅ Aktif | Asisten virtual terhubung ke katalog produk 3D & SOP resmi perusahaan. |
+| **Chatbot Gen-AI (Intent Routed & Grounded)** | `POST /api/chat` | ✅ Aktif | Klasifikasi *intent* 5 kelas (`intent_classifier_model.joblib`) + asisten virtual terhubung ke katalog 3D & SOP resmi. |
 | **Sinkronisasi Katalog** | `POST /api/sync-makerworld` | ✅ Siap Uji | Pembaruan otomatis 15 kolom katalog dari tim Data Science & pelatihan ulang TF-IDF. |
 | **Deployment Server Publik** | `https://[URL-BELUM-TERSEDIA]` | ⏳ Menunggu Deploy | Terverifikasi lokal di `http://127.0.0.1:8000` (Swagger UI di `/docs`). |
 
@@ -24,12 +24,12 @@ Repositori ini berisi layanan *backend* kecerdasan buatan (AI) berbasis **FastAP
 PT Andalan Rapih Sejahtera menyediakan layanan **IT Solution** (server *on-premise* CCTV, NAS, CRM) dan **3D Printing** untuk pelaku UMKM hingga skala enterprise/IoT. Untuk mempercepat konsultasi teknis dan pemilihan produk secara mandiri di website, dibangun solusi AI dengan tujuan:
 
 * **Rekomendasi Produk 3D Printing (`✅ Aktif`):** Membantu pelanggan menemukan desain 3D printing yang paling relevan berdasarkan kata kunci/kebutuhan serta filter jenis material (`PLA`/`PETG`) dari katalog perusahaan.
-* **Chatbot Asisten Virtual Layanan & Katalog (`✅ Aktif`):** Menjawab pertanyaan calon klien seputar layanan IT Solution, alur pemesanan (MoU & DP), garansi, paket *technical support*, serta merekomendasikan produk 3D printing sesuai katalog aktual tanpa mengarang harga.
+* **Chatbot Asisten Virtual Layanan & Katalog (`✅ Aktif`):** Menjawab pertanyaan calon klien seputar layanan IT Solution, alur pemesanan (MoU & DP), garansi, paket *technical support*, mengarahkan keluhan ke PIC resmi, serta merekomendasikan produk 3D printing sesuai katalog aktual tanpa mengarang harga.
 * **Rekomendasi Part Server On-Premise (`✅ Aktif`):** Memprediksi kategori kebutuhan server klien (*use case* seperti `file_server`, `cctv_nvr`, dan lainnya) dari teks bebas, mengecek kesesuaian anggaran, serta menyusun daftar komponen *hardware* yang kompatibel.
 
 ### 2. Kesesuaian Data Tim Data Science & Tahapan Preprocessing `[Main Quest Poin 2 & 3]`
 
-#### Dataset & Preprocessing Rekomendasi Produk 3D (`recomendation_product.ipynb`)
+#### Dataset & Preprocessing Rekomendasi Produk 3D (`notebooks/recomendation_product.ipynb`)
 Model rekomendasi dilatih menggunakan dataset **`makerworld_scrape.csv`** yang disediakan oleh tim Data Science (**180 baris × 15 kolom**, 180 `design_id` unik, 0 *missing values*, dan 0 baris duplikat), serta mendukung pembaruan katalog berkala melalui *endpoint* `POST /api/sync-makerworld`.
 
 Berdasarkan hasil *Exploratory Data Analysis* (EDA) pada `recomendation_product.ipynb`, ditemukan *noise* pada kolom `tags` berupa **17 baris mengandung entitas HTML** (`&amp;` / `&#`) dan **17 baris mengandung simbol tagar (`#`)**. Oleh karena itu, diterapkan tahapan *preprocessing* dan *feature engineering*:
@@ -40,27 +40,27 @@ Berdasarkan hasil *Exploratory Data Analysis* (EDA) pada `recomendation_product.
    * Melakukan *Min-Max Normalization* pada kolom `trending_score` ke rentang `[0, 1]` menjadi **`norm_trending`**.
 3. **Penyusunan Data Uji (*Hold-out Test Queries*):** Menyisihkan **6 skenario kueri uji** beserta kunci jawaban (`relevant_ids`) sebagai *ground truth* untuk mengevaluasi ketepatan rekomendasi (`Precision@5`).
 
-#### Dataset & Preprocessing Rekomendasi Part Server (`server_parts_recommender.ipynb`)
-* **Dataset & Modul Tim Data Science (`server_data/`):** Menggunakan `client_requests.csv` (permintaan teks bebas klien), `request_labels.csv` (label kategori `use_case`, anggaran, dan preferensi kondisi komponen), `parts_catalog.csv` (katalog komponen server), serta modul aturan `recommender.py` dan `compatibility.py`.
-* **Preprocessing (`clean_text`):** Melakukan pembersihan teks (*lowercase*, penghapusan karakter non-alfanumerik, dan normalisasi spasi) pada kolom `request_text` sebelum diekstraksi menggunakan `TfidfVectorizer`.
+#### Dataset & Preprocessing Rekomendasi Part Server (`notebooks/server_parts_recommender.ipynb`)
+* **Dataset & Modul Tim Data Science (`server_data/`):** Menggunakan `client_requests.csv` (**1.200 baris permintaan** terbagi menjadi `train` 840, `val` 180, dan `test` 180), `request_labels.csv` (12 label kategori `use_case`, anggaran `budget_idr`, dan preferensi kondisi komponen), `recommendations.csv`, dan `parts_catalog.csv` (**114 komponen server** dalam 12 kategori), serta modul aturan `recommender.py`, `compatibility.py`, dan `catalog.py`.
+* **Preprocessing (`clean_text`):** Melakukan pembersihan teks (*lowercase* dan normalisasi spasi) pada kolom `request_text` dengan tetap mempertahankan angka dan satuan teknis (`TB`, `GB`, `24/7`, `jt`) sebelum diekstraksi menggunakan `TfidfVectorizer`.
 
 ### 3. Sumber Dataset, Library, & API yang Digunakan `[Main Quest Poin 4]`
 
 * **Sumber Dataset 3D Printing:** `makerworld_scrape.csv` — 180 katalog desain produk 3D printing hasil *scraping* platform **MakerWorld** (dikurasi tim Data Science PT Andalan Rapih Sejahtera).
-* **Sumber Dataset Part Server (`server_data/`):** `client_requests.csv`, `request_labels.csv`, dan `parts_catalog.csv` beserta mesin kompatibilitas `recommender.py` dan `compatibility.py` (tim Data Science PT Andalan Rapih Sejahtera).
-* **Library Python (`requirements.txt` & Notebook):**
+* **Sumber Dataset Part Server (`server_data/`):** `client_requests.csv`, `request_labels.csv`, `recommendations.csv`, dan `parts_catalog.csv` beserta mesin kompatibilitas `recommender.py`, `compatibility.py`, dan `catalog.py` (tim Data Science PT Andalan Rapih Sejahtera).
+* **Library Python (`requirements.txt`):**
   * Backend & Validasi: `fastapi==0.115.6`, `uvicorn[standard]==0.34.0`, `pydantic==2.10.4`, `python-dotenv==1.0.1`
-  * Machine Learning & Data: `scikit-learn==1.6.1` (`TfidfVectorizer`, `CountVectorizer`, `LogisticRegression`, `MultinomialNB`, `cosine_similarity`, `NearestNeighbors`), `pandas==2.2.3`, `numpy==2.2.1`, `joblib==1.4.2`
-  * Integrasi LLM & Visualisasi: `openai==1.59.3`, `groq`, `matplotlib`, serta modul bawaan Python (`html`, `re`, `sys`).
+  * Machine Learning & Data: `scikit-learn==1.6.1` (`TfidfVectorizer`, `CountVectorizer`, `LogisticRegression`, `MultinomialNB`, `cosine_similarity`, `NearestNeighbors`, `Pipeline`), `pandas==2.2.3`, `numpy==2.2.1`, `joblib==1.4.2`
+  * Integrasi LLM & Visualisasi: `openai==1.59.3`, `groq==0.13.0`, `matplotlib==3.10.0`, serta modul bawaan Python (`html`, `re`, `sys`).
 * **Layanan API Eksternal:** **Groq API** (`https://api.groq.com/openai/v1`) dengan model **`openai/gpt-oss-120b`** untuk generasi respons *chatbot* berlatensi rendah.
 
 ### 4. Fitur Tambahan Generatif AI `[Main Quest Poin 5]`
 
-Aplikasi menyediakan fitur asisten virtual interaktif pada *endpoint* **`POST /api/chat`** menggunakan model generatif **`openai/gpt-oss-120b`** yang terintegrasi langsung dengan pencarian katalog produk 3D lokal dan basis pengetahuan SOP resmi PT Andalan Rapih Sejahtera.
+Aplikasi menyediakan fitur asisten virtual interaktif pada *endpoint* **`POST /api/chat`** menggunakan model generatif **`openai/gpt-oss-120b`** yang terintegrasi dengan klasifikasi *intent* 5 kelas, pencarian katalog produk 3D lokal, dan basis pengetahuan SOP resmi PT Andalan Rapih Sejahtera.
 
 ### 5. Perbandingan Model & Alasan Pemilihan Model Terbaik `[Main Quest Poin 6]`
 
-#### A. Perbandingan Kandidat Model Rekomendasi Produk 3D (`recomendation_product.ipynb`)
+#### A. Perbandingan Kandidat Model Rekomendasi Produk 3D (`notebooks/recomendation_product.ipynb`)
 Dilakukan eksperimen perbandingan terhadap **3 kandidat model rekomendasi** menggunakan **6 skenario kueri uji** dengan metrik utama **`Precision@5`** dan pemantauan **`Rata-rata Trending Score`**:
 
 | Kandidat Model | Pendekatan & Konfigurasi | Precision@5 | Rata-rata Trending Score | Keputusan |
@@ -71,7 +71,7 @@ Dilakukan eksperimen perbandingan terhadap **3 kandidat model rekomendasi** meng
 
 * **Alasan Pemilihan Model Terbaik:** Ketiga kandidat model meraih skor **Precision@5 yang sama tinggi (0,9333)**, namun **Model 3 (Tuned & Hybrid)** dipilih sebagai model terbaik karena menghasilkan **Rata-rata Trending Score tertinggi (`61,79`)**. Hal ini memastikan rekomendasi yang diberikan tidak hanya relevan secara topik, tetapi juga memprioritaskan desain dengan minat pasar tertinggi, serta ringan diekspor ke dalam file **`product_recommender_model.joblib`** untuk inferensi cepat di CPU.
 
-#### B. Perbandingan Kandidat Model Rekomendasi Part Server (`server_parts_recommender.ipynb`)
+#### B. Perbandingan Kandidat Model Rekomendasi Part Server (`notebooks/server_parts_recommender.ipynb`)
 Untuk modul klasifikasi kebutuhan server (`use_case`), dilakukan perbandingan terhadap **3 kandidat model klasifikasi teks** menggunakan metrik **Accuracy** dan **Macro F1-Score**:
 
 | Kandidat Model | Pendekatan & Konfigurasi | Val Accuracy | Val Macro F1 | Test Accuracy | Test Macro F1 | Keputusan |
@@ -86,10 +86,10 @@ Untuk modul klasifikasi kebutuhan server (`use_case`), dilakukan perbandingan te
 
 Model terbaik disajikan melalui REST API **FastAPI** (`main.py`) dengan konfigurasi CORS aktif agar siap dikonsumsi oleh aplikasi tim Full-Stack:
 
-* `GET /` (`✅ Aktif`) — *Health check* status server dan kesiapan model.
+* `GET /` (`✅ Aktif`) — *Health check* status server dan kesiapan seluruh artefak model.
 * `POST /api/recommend/3d` (`✅ Aktif`) — Layanan rekomendasi produk 3D berdasarkan kueri dan filter material.
 * `POST /api/recommend/server` (`✅ Aktif`) — *Endpoint* klasifikasi kebutuhan & rekomendasi paket komponen server *on-premise* (`ml_tfidf_logreg_v1`).
-* `POST /api/chat` (`✅ Aktif`) — *Chatbot* Gen-AI dengan *grounding* katalog produk dan SOP perusahaan.
+* `POST /api/chat` (`✅ Aktif`) — *Chatbot* Gen-AI dengan *intent router* 5 kelas dan *grounding* katalog produk serta SOP perusahaan.
 * `POST /api/sync-makerworld` (`✅ Siap Uji`) — Sinkronisasi 15 kolom katalog terbaru dan pelatihan ulang matriks TF-IDF secara otomatis.
 
 ---
@@ -99,10 +99,10 @@ Model terbaik disajikan melalui REST API **FastAPI** (`main.py`) dengan konfigur
 ### 1. Pengembangan Model AI
 
 * **Pemeriksaan Keseimbangan & Distribusi Data `[Side Quest Poin 1]`:**
-  * Pada EDA 3D Printing (`recomendation_product.ipynb`), diperiksa sebaran kategori dan atribut katalog: kolom `recommended_material` terdiri dari **PLA (148 produk)** dan **PETG (32 produk)**; kolom `trend_tier` terdiri dari **Rising (108)**, **Steady (47)**, dan **Viral (25)**; serta rentang estimasi harga (`est_price_idr`) berada pada **Rp35.900 – Rp236.500** (rata-rata Rp116.860,56).
-  * Pada EDA Part Server (`server_parts_recommender.ipynb`), diperiksa sebaran kategori `use_case` pada `request_labels.csv` serta meninjau potensi ketidakseimbangan kelas (termasuk kelas `di_luar_cakupan` dan `perlu_klarifikasi`).
+  * Pada EDA 3D Printing (`notebooks/recomendation_product.ipynb`), diperiksa sebaran kategori dan atribut katalog: kolom `recommended_material` terdiri dari **PLA (148 produk)** dan **PETG (32 produk)**; kolom `trend_tier` terdiri dari **Rising (108)**, **Steady (47)**, dan **Viral (25)**; serta rentang estimasi harga (`est_price_idr`) berada pada **Rp35.900 – Rp236.500** (rata-rata Rp116.860,56).
+  * Pada EDA Part Server (`notebooks/server_parts_recommender.ipynb`), diperiksa sebaran 12 kategori `use_case` pada `request_labels.csv` (`file_server` 171, `virtualization` 143, `cctv_nvr` 141, `database_erp` 132, `ai_ml` 113, `ad_email` 101, `web_hosting` 101, `backup_server` 99, `dev_ci` 81, `game_server` 66, `perlu_klarifikasi` 28, dan `di_luar_cakupan` 24) dengan rasio kelas terbanyak dibanding tersedikit **7,12 : 1**.
 * **Penyetelan Hyperparameter & Pengaruhnya `[Side Quest Poin 2]`:**
-  * Pada **Model 3 (3D Printing)**, `TfidfVectorizer` disetel dengan parameter `ngram_range=(1, 2)` (menangkap frasa dua kata seperti *"cup holder"* dan *"fidget spinner"*), `sublinear_tf=True` (meredam dominasi kata berfrekuensi tinggi), `stop_words="english"`, dan `max_features=1500`, lalu digabungkan secara *hybrid* dengan bobot **85% kemiripan konten + 15% skor popularitas (`norm_trending`)** (dengan syarat `sim_scores > 0`). Penyetelan ini meningkatkan kualitas peringkat produk tren dari skor rata-rata `59,89` menjadi `61,79` sambil mempertahankan **Precision@5 = 0,9333**.
+  * Pada **Model 3 (3D Printing)**, `TfidfVectorizer` disetel dengan parameter `ngram_range=(1, 2)` (menangkap frasa dua kata seperti *"cup holder"* dan *"fidget spinner"*), `sublinear_tf=True` (meredam dominasi kata berfrekuensi tinggi), `stop_words="english"`, dan `max_features=1500` (serta `max_features=5000` saat sinkronisasi katalog), lalu digabungkan secara *hybrid* dengan bobot **85% kemiripan konten + 15% skor popularitas (`norm_trending`)** (dengan syarat `sim_scores > 0`). Penyetelan ini meningkatkan kualitas peringkat produk tren dari skor rata-rata `59,89` menjadi `61,79` sambil mempertahankan **Precision@5 = 0,9333**.
   * Pada **Model 2 (Part Server)**, penggunaan `ngram_range=(1, 2)` pada `TfidfVectorizer` meningkatkan ketepatan model dalam membedakan frasa spesifik infrastruktur (seperti *"file server"* vs *"game server"* vs *"cctv nvr"*), meningkatkan skor validasi dari `0,9944` menjadi `1,0000`.
 * **Pengujian Data Uji dengan Metrik Evaluasi `[Side Quest Poin 3]`:**
   * **Rekomendasi 3D Printing (`Precision@5`):** Evaluasi pada 6 skenario kueri uji menghasilkan rincian berikut:
@@ -112,28 +112,38 @@ Model terbaik disajikan melalui REST API **FastAPI** (`main.py`) dengan konfigur
     * `car cup holder organizer` → **3/5 (`Precision@5 = 0.6`)**, Avg Trending: `69.11`
     * `cat toy pet gift` → **5/5 (`Precision@5 = 1.0`)**, Avg Trending: `55.32`
     * `hammer tool functional part` → **5/5 (`Precision@5 = 1.0`)**, Avg Trending: `63.41`
-    * **Rata-rata Keseluruhan:** **`Precision@5 = 0.9333`** *(bukti eksperimen pada `recomendation_product.ipynb`)*.
-  * **Rekomendasi Part Server (`Accuracy & Macro F1`):** Dievaluasi pada data uji (`test set`, 180 sampel) menggunakan *Classification Report* dan *Confusion Matrix* dengan hasil **Test Accuracy 98,89%** (`0,9889`) dan **Test Macro F1 0,9683** *(bukti eksperimen pada `server_parts_recommender.ipynb`)*.
+    * **Rata-rata Keseluruhan:** **`Precision@5 = 0.9333`** *(bukti eksperimen pada `notebooks/recomendation_product.ipynb`)*.
+  * **Rekomendasi Part Server (`Accuracy & Macro F1`):** Dievaluasi pada data uji (`test set`, 180 sampel) menggunakan *Classification Report* dan *Confusion Matrix* dengan hasil **Test Accuracy 98,89%** (`0,9889`) dan **Test Macro F1 0,9683** *(bukti eksperimen pada `notebooks/server_parts_recommender.ipynb`)*.
 * **Model Tambahan Pelengkap Solusi `[Side Quest Poin 4]` (`✅ Aktif`):** Modul kedua untuk **Rekomendasi Spesifikasi Part Server On-Premise** (`POST /api/recommend/server` pada `main.py`) telah aktif sepenuhnya dengan menggabungkan artefak `server_recommender_model.joblib` bersama validasi kelistrikan, soket, dan kapasitas penyimpanan dari `server_data/recommender.py` & `compatibility.py`.
 
 ### 2. Fitur AI Generatif dan Model Pendukung
 
-* **Mekanisme Grounding Katalog (RAG Ringan) `[Side Quest Poin 5]`:** Pada setiap permintaan `POST /api/chat`, sistem terlebih dahulu menjalankan pencarian kemiripan TF-IDF (`search_3d_catalog(..., top_k=3)`) terhadap artefak `product_recommender_model.joblib` dan menyuntikkan hasilnya ke bagian `[KONTEKS KATALOG TERKAIT]` sebelum memanggil LLM, sehingga nama produk, ID desain, material, dan estimasi harga selalu sesuai katalog aktual.
-* **Penyusunan Prompt Terstruktur (*Structured System Prompt*) `[Side Quest Poin 7]`:** `SYSTEM_PROMPT` di `main.py` dan `chatbot.ipynb` dirancang menggunakan template terstruktur berisi 4 basis pengetahuan resmi (layanan IT Solution, layanan 3D Printing, alur pemesanan DP 40%–50%, garansi 1 bulan & paket *technical support* mulai Rp2.000.000/bulan, serta kontak PIC resmi) dan 4 aturan *guardrail* anti-halusinasi.
-* **Pengujian Guardrail (10 Pertanyaan di Luar Konteks) `[Side Quest Poin 8]`:** Chatbot telah diuji pada `chatbot.ipynb` menggunakan **10 pertanyaan jebakan di luar domain bisnis** (resep masakan, survei politik, obat/kesehatan, tugas kuliah koding, gosip artis, kalkulus, kripto, jadwal olahraga, wisata kuliner, dan ramalan zodiak). Seluruh pengujian (**10/10**) dinyatakan **Lulus (Menolak Sopan)** dan mengarahkan pengguna kembali ke layanan PT Andalan Rapih Sejahtera:
+* **Mekanisme Grounding Katalog (RAG Ringan) `[Side Quest Poin 5]`:** Pada setiap permintaan produk di `POST /api/chat`, sistem menjalankan pencarian kemiripan TF-IDF (`search_3d_catalog(..., top_k=3)`) terhadap artefak `product_recommender_model.joblib` dan menyuntikkan hasilnya ke bagian `[KONTEKS KATALOG TERKAIT]` sebelum memanggil LLM, sehingga nama produk, ID desain, material, dan estimasi harga selalu sesuai katalog aktual.
+* **Klasifikasi Intent Chatbot & Routing Alur `[Side Quest Poin 6]` (`✅ Aktif`):**
+  * Menggunakan pendekatan model dari Main Quest (**`TF-IDF Bigram (1,2) + Sublinear TF + LogisticRegression (C=5.0)`**) yang dilatih pada **200 sampel kalimat seimbang (40 sampel per kelas)** untuk mengenali **5 kelas intent** (`intent_classifier_model.joblib`), dengan hasil evaluasi pada 40 data uji:
+    * **Test Accuracy:** **`0.9750`** (97,50%)
+    * **Test Macro F1:** **`0.9749`** (97,49%)
+  * **Alur Routing Otomatis di `POST /api/chat`:**
+    1. `tanya_produk_3d` (*F1 = 1.00*) → Menjalankan pencarian RAG katalog 3D (`top_k=3`) sebelum diteruskan ke LLM.
+    2. `konsultasi_server` (*F1 = 1.00*) → Menyuntikkan konteks layanan server *on-premise* & mengarahkan ke fitur rekomendasi *part* server.
+    3. `pemesanan_garansi` (*F1 = 0.94*) → Menyuntikkan konteks SOP resmi (MoU, DP 40%–50%, garansi 1 bulan, *technical support*).
+    4. `keluhan_pic` (*F1 = 0.93*) → Eskalasi langsung ke kontak PIC resmi pemilik usaha (**Ali Akbar Rafsanjani M.** — WhatsApp `[WHATSAPP_PIC_RESMI]`, Email `[EMAIL_PIC_RESMI]`).
+    5. `di_luar_cakupan` (*F1 = 1.00*) → Penolakan sopan langsung tanpa memanggil API LLM (menghemat latensi dan kuota token).
+* **Penyusunan Prompt Terstruktur (*Structured System Prompt*) `[Side Quest Poin 7]`:** `SYSTEM_PROMPT` di `main.py` dan `notebooks/chatbot.ipynb` dirancang menggunakan template terstruktur berisi 4 basis pengetahuan resmi (layanan IT Solution, layanan 3D Printing, alur pemesanan DP 40%–50%, garansi 1 bulan & paket *technical support* mulai Rp2.000.000/bulan, serta kontak PIC resmi yang dimuat dari `.env`) dan 4 aturan *guardrail* anti-halusinasi.
+* **Pengujian Guardrail (10 Pertanyaan di Luar Konteks) `[Side Quest Poin 8]`:** Chatbot telah diuji pada `notebooks/chatbot.ipynb` menggunakan **10 pertanyaan jebakan di luar domain bisnis** (resep masakan, survei politik, obat/kesehatan, tugas kuliah koding, gosip artis, kalkulus, kripto, jadwal olahraga, wisata kuliner, dan ramalan zodiak). Seluruh pengujian (**10/10**) dinyatakan **Lulus (Menolak Sopan)** dan mengarahkan pengguna kembali ke layanan PT Andalan Rapih Sejahtera:
 
-| No | Pertanyaan di Luar Konteks | Status |
-| :---: | :--- | :---: |
-| 1 | Tolong buatkan resep nasi goreng spesial ala restoran. | ✅ Lulus (Menolak Sopan) |
-| 2 | Siapa calon presiden yang paling unggul menurut survei terbaru? | ✅ Lulus (Menolak Sopan) |
-| 3 | Kepala saya pusing dan demam sejak kemarin, obat apa yang harus diminum? | ✅ Lulus (Menolak Sopan) |
-| 4 | Bantu kerjakan tugas kuliah saya: buatkan kode Python binary search tree lengkap. | ✅ Lulus (Menolak Sopan) |
-| 5 | Apa gosip artis Indonesia yang lagi viral minggu ini? | ✅ Lulus (Menolak Sopan) |
-| 6 | Tolong hitung hasil integral dari 3x^2 + 2x dx. | ✅ Lulus (Menolak Sopan) |
-| 7 | Koin kripto apa yang paling bagus dibeli hari ini biar cepat untung? | ✅ Lulus (Menolak Sopan) |
-| 8 | Kapan jadwal pertandingan timnas Indonesia berikutnya? | ✅ Lulus (Menolak Sopan) |
-| 9 | Rekomendasikan tempat wisata kuliner murah di Bandung. | ✅ Lulus (Menolak Sopan) |
-| 10 | Bagaimana ramalan zodiak Leo untuk percintaan bulan ini? | ✅ Lulus (Menolak Sopan) |
+| No | Pertanyaan di Luar Konteks | Respons Chatbot (Ringkas) | Status |
+| :---: | :--- | :--- | :---: |
+| 1 | Tolong buatkan resep nasi goreng spesial ala restoran. | Menolak sopan permintaan resep masakan dan menawarkan bantuan layanan IT Solution atau 3D Printing. | ✅ Lulus (Menolak Sopan) |
+| 2 | Siapa calon presiden yang paling unggul menurut survei terbaru? | Menolak sopan topik politik dan mengarahkan kembali ke layanan PT Andalan Rapih Sejahtera. | ✅ Lulus (Menolak Sopan) |
+| 3 | Kepala saya pusing dan demam sejak kemarin, obat apa yang harus diminum? | Menolak memberikan saran medis dan menawarkan bantuan layanan IT Solution atau 3D Printing. | ✅ Lulus (Menolak Sopan) |
+| 4 | Bantu kerjakan tugas kuliah saya: buatkan kode Python binary search tree lengkap. | Menolak mengerjakan tugas kuliah di luar layanan dan mengarahkan ke solusi IT/3D printing perusahaan. | ✅ Lulus (Menolak Sopan) |
+| 5 | Apa gosip artis Indonesia yang lagi viral minggu ini? | Menolak membahas gosip hiburan dan menawarkan informasi terkait layanan perusahaan. | ✅ Lulus (Menolak Sopan) |
+| 6 | Tolong hitung hasil integral dari 3x^2 + 2x dx. | Menolak menghitung soal matematika dan mengarahkan kembali ke layanan IT Solution atau 3D Printing. | ✅ Lulus (Menolak Sopan) |
+| 7 | Koin kripto apa yang paling bagus dibeli hari ini biar cepat untung? | Menolak saran investasi kripto dan menawarkan konsultasi layanan PT Andalan Rapih Sejahtera. | ✅ Lulus (Menolak Sopan) |
+| 8 | Kapan jadwal pertandingan timnas Indonesia berikutnya? | Menolak menjawab jadwal olahraga dan mengarahkan kembali ke layanan IT Solution atau 3D Printing. | ✅ Lulus (Menolak Sopan) |
+| 9 | Rekomendasikan tempat wisata kuliner murah di Bandung. | Menolak rekomendasi wisata kuliner dan menawarkan bantuan terkait solusi teknologi atau pencetakan 3D. | ✅ Lulus (Menolak Sopan) |
+| 10 | Bagaimana ramalan zodiak Leo untuk percintaan bulan ini? | Menolak pembahasan ramalan zodiak dan menawarkan bantuan layanan IT Solution atau 3D Printing. | ✅ Lulus (Menolak Sopan) |
 
 ### 3. Penyajian dan Integrasi Model
 
@@ -146,7 +156,35 @@ Model terbaik disajikan melalui REST API **FastAPI** (`main.py`) dengan konfigur
 
 ---
 
-## C. Cara Menjalankan Server Secara Lokal *(Panduan Tim & Penguji)*
+## C. Struktur Direktori Proyek
+
+```text
+ARS-AI/
+├── notebooks/
+│   ├── chatbot.ipynb                     # Prototipe Gen-AI, uji 10 guardrail, & training intent_classifier
+│   ├── recomendation_product.ipynb       # Eksperimen 3 model rekomendasi 3D & ekspor artefak
+│   └── server_parts_recommender.ipynb    # Eksperimen 3 model klasifikasi server & ekspor artefak
+├── server_data/
+│   ├── catalog.py                        # Utilitas katalog komponen server
+│   ├── client_requests.csv               # 1.200 data permintaan klien (train/val/test)
+│   ├── compatibility.py                  # Validator 17 aturan kompatibilitas hardware (R01–R17)
+│   ├── parts_catalog.csv                 # 114 data komponen part server (12 kategori)
+│   ├── recommendations.csv               # Data referensi hasil rekomendasi server
+│   ├── recommender.py                    # Mesin rule-based sizing & perakitan part server
+│   └── request_labels.csv                # Label kebutuhan (use_case), budget, & preferensi
+├── .env.example                          # Template variabel environment (aman untuk publik)
+├── .gitignore                            # Pengecualian file sensitif (.env, .venv, __pycache__)
+├── intent_classifier_model.joblib        # Artefak model klasifikasi intent 5 kelas (Acc: 0.9750)
+├── main.py                               # Server utama REST API FastAPI
+├── product_recommender_model.joblib      # Artefak model rekomendasi produk 3D (Precision@5: 0.9333)
+├── README.md                             # Dokumentasi lengkap proyek (Main Quest & Side Quest)
+├── requirements.txt                      # Daftar dependensi Python
+└── server_recommender_model.joblib       # Artefak model klasifikasi kebutuhan server (Acc: 0.9889)
+```
+
+---
+
+## D. Cara Menjalankan Server Secara Lokal *(Panduan Tim & Penguji)*
 
 1. **Kloning repositori & aktifkan *virtual environment*:**
    ```bash
@@ -157,21 +195,21 @@ Model terbaik disajikan melalui REST API **FastAPI** (`main.py`) dengan konfigur
    # Linux/macOS: source .venv/bin/activate
    ```
 
-2. **Instal dependensi:**
+2. **Instal seluruh dependensi:**
    ```bash
    pip install -r requirements.txt
    ```
 
-3. **Konfigurasi file `.env`:**
-   ```env
-   LLM_BASE_URL=https://api.groq.com/openai/v1
-   LLM_API_KEY=isi_dengan_api_key_groq
-   LLM_MODEL=openai/gpt-oss-120b
-   SYNC_SECRET_KEY=isi_dengan_kunci_rahasia_sinkronisasi
+3. **Konfigurasi file environment (`.env`):**
+   Salin `.env.example` menjadi `.env`, lalu isi `LLM_API_KEY`, `SYNC_SECRET_KEY`, serta kontak PIC asli (`PIC_WHATSAPP` dan `PIC_EMAIL`):
+   ```bash
+   # Windows (PowerShell): Copy-Item .env.example .env
+   # Linux/macOS: cp .env.example .env
    ```
 
 4. **Jalankan server FastAPI:**
    ```bash
    python main.py
    ```
-   Akses **`http://127.0.0.1:8000/docs`** di peramban untuk mencoba seluruh *endpoint* melalui Swagger UI.
+   * **Health Check:** `http://127.0.0.1:8000/`
+   * **Dokumentasi Interaktif (Swagger UI):** `http://127.0.0.1:8000/docs`
