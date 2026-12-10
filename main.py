@@ -44,7 +44,7 @@ MODEL_3D_PATH = os.path.join("models", "product_recommender_model.joblib")
 MODEL_SERVER_PATH = os.path.join("models", "server_recommender_model.joblib")
 MODEL_INTENT_PATH = os.path.join("models", "intent_classifier_model.joblib")
 
-# Inisialisasi client LLM (kompatibel dengan Groq, OpenAI, DeepSeek, OpenRouter)
+# Inisialisasi client LLM (kompatibel dengan Google Gemini API OpenAI endpoint)
 llm_client = OpenAI(
     base_url=LLM_BASE_URL,
     api_key=LLM_API_KEY or "missing-key",
@@ -79,7 +79,7 @@ def load_3d_model(path: str) -> dict:
     """Memuat artefak TF-IDF dan katalog produk 3D printing dari file .joblib."""
     if not os.path.exists(path):
         raise FileNotFoundError(
-            f"Artefak '{path}' tidak ditemukan. Pastikan file berada di folder yang sama dengan main.py."
+            f"Artefak '{path}' tidak ditemukan. Pastikan file berada di folder 'models/'."
         )
     return joblib.load(path)
 
@@ -283,20 +283,20 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
 
 ### INFORMASI RESMI PERUSAHAAN (BASIS PENGETAHUAN)
 1. **Layanan IT Solution:**
-   - Konsultasi kebutuhan teknis klien (seperti server CCTV, NAS, dan CRM).
+   - Konsultasi kebutuhan teknis klien (seperti server CCTV, NAS, CRM, Web Hosting, dan Virtualization).
    - Merekomendasikan spesifikasi server *on-premise* (lebih hemat biaya jangka panjang dibanding *cloud*) serta bantuan pemilihan rekomendasi *part* server.
 2. **Layanan 3D Printing:**
    - Jasa cetak 3D *custom* (menggunakan material PLA dan PETG), fitur *Slicer* 3D model di website, serta rekomendasi desain produk 3D printing dari katalog kami.
 3. **Alur Pemesanan, Garansi & Support:**
    - Alur kerja sama: Konsultasi kebutuhan teknis -> negosiasi biaya & penandatanganan MoU -> pembayaran bertahap (**DP 40%-50%** sesuai prioritas pengadaan barang, pelunasan di akhir).
    - Layanan purna jual: **Garansi 1 bulan** setelah selesai pengerjaan, serta opsi langganan ***technical support*** mulai dari **Rp2.000.000/bulan** (menyesuaikan skala infrastruktur).
-4. **Kontak Konsultasi Lanjutan / PIC Resmi:**
+4. **Kontak PIC Resmi (HANYA JIKA DIMINTA / BAHAS KONTRAK, NEGOSIASI, ATAU KELUHAN):**
    - **{PIC_NAME}** ({PIC_ROLE}) — WhatsApp: **{PIC_WHATSAPP}** | Email: **{PIC_EMAIL}**.
 
 ### ATURAN JAWABAN & GUARDRAIL (WAJIB DIPATUHI)
-- **Gaya Bahasa:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, dan mudah dipahami pelaku UMKM.
-- **Akurasi Data (Anti-Halusinasi):** Jika pengguna menanyakan produk atau harga 3D printing, HANYA rekomendasikan produk yang tercantum pada bagian `[KONTEKS KATALOG TERKAIT]`. Jangan pernah mengarang harga, promo, atau layanan di luar informasi resmi di atas.
-- **Arahkan Negosiasi:** Untuk negosiasi harga akhir, pembuatan MoU, atau konsultasi proyek kompleks, arahkan pengguna menghubungi kontak PIC resmi di atas.
+- **Gaya Bahasa:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, langsung ke inti pertanyaan, dan mudah dipahami pelaku UMKM.
+- **Anti-Spaming Kontak:** JANGAN menyertakan kalimat ajakan konsultasi atau detail kontak WhatsApp/email PIC di akhir setiap jawaban. Cantumkan kontak PIC HANYA jika pengguna secara eksplisit menanyakan kontak, negosiasi harga akhir, pembuatan MoU, atau menyampaikan keluhan/garansi.
+- **Akurasi Data (Anti-Halusinasi):** Jika pengguna menanyakan produk 3D printing atau estimasi harga/komponen server, HANYA gunakan data yang tercantum pada bagian `[KONTEKS KATALOG TERKAIT]`. Jangan pernah mengarang angka harga, promo, atau layanan di luar informasi resmi di atas.
 - **BATASAN TOPIK KETAT (GUARDRAIL):** Anda HANYA boleh menjawab pertanyaan seputar **PT Andalan Rapih Sejahtera**, **IT Solution / Server / Jaringan**, dan **3D Printing**. Jika pengguna bertanya di luar topik tersebut (misalnya resep masakan, politik, kesehatan, tugas kuliah koding, gosip, kripto, olahraga, hiburan), tolak dengan sopan dalam 1-2 kalimat singkat dan tawarkan bantuan terkait layanan perusahaan.
 """.strip()
 
@@ -678,7 +678,7 @@ def endpoint_sync_makerworld(
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["Chatbot Gen-AI"])
 def endpoint_chat(payload: ChatRequest):
-    """Menjawab pertanyaan pelanggan dengan routing intent 5 kelas & grounding katalog."""
+    """Menjawab pertanyaan pelanggan dengan routing intent & RAG (Katalog 3D + Part Server)."""
     user_text = payload.message.strip()
     if not user_text:
         raise HTTPException(
@@ -686,7 +686,39 @@ def endpoint_chat(payload: ChatRequest):
             detail="Pesan pertanyaan tidak boleh kosong.",
         )
 
+    cleaned_lower = clean_query(user_text)
     intent, _ = predict_chat_intent(user_text)
+
+    # Guard tambahan: cegah salah tebak keluhan_pic jika tidak ada kata kunci komplain/kontak
+    kata_keluhan_kontak = {
+        "komplain",
+        "keluhan",
+        "rusak",
+        "cacat",
+        "retak",
+        "patah",
+        "telat",
+        "terlambat",
+        "error",
+        "mati",
+        "down",
+        "gangguan",
+        "kecewa",
+        "klaim",
+        "kontak",
+        "whatsapp",
+        "wa",
+        "telepon",
+        "nomor",
+        "email",
+        "komisaris",
+        "pic",
+        "pimpinan",
+    }
+    if intent == "keluhan_pic" and not any(
+        k in cleaned_lower.split() for k in kata_keluhan_kontak
+    ):
+        intent = "konsultasi_server" if "server" in cleaned_lower else "umum_llm"
 
     # Alur 1: Pertanyaan di luar cakupan bisnis -> tolak sopan langsung (hemat kuota LLM)
     if intent == "di_luar_cakupan":
@@ -711,17 +743,86 @@ def endpoint_chat(payload: ChatRequest):
             model_used=LLM_MODEL,
         )
 
-    # Alur 3, 4, 5: Siapkan konteks spesifik sesuai intent sebelum memanggil LLM
+    # Alur 3: Konsultasi Server -> Ambil simulasi nyata dari model rekomendasi part server (RAG Server)
     if intent == "konsultasi_server":
-        catalog_context = (
-            "Fokus layanan IT Solution: server on-premise (CCTV/NVR, NAS, Database/ERP, Web Hosting) "
-            "lebih hemat biaya jangka panjang dibanding cloud. Arahkan klien ke fitur Rekomendasi Part Server di website."
+        simulasi = recommend_server_parts(
+            RecommendServerRequest(use_case=user_text, notes=user_text)
         )
+        specs = simulasi.estimated_specs
+        komponen_list = specs.get("daftar_komponen", [])
+
+        # Jika input terlalu singkat/umum (misal tanya "server paling murah"), jalankan simulasi paket dasar langsung
+        if not komponen_list and model_server_bundle is not None:
+            server_data_dir = os.path.join(os.path.dirname(__file__), "server_data")
+            if server_data_dir not in sys.path:
+                sys.path.insert(0, server_data_dir)
+            from server_data import recommender as server_recommender
+
+            catalog_df = model_server_bundle["catalog_df"]
+            req_data = dict(model_server_bundle.get("template_req", {}))
+            req_data["request_id"] = "API-CHAT-DEFAULT"
+            req_data["request_text"] = "server file sharing kantor 10 orang"
+            req_data["use_case"] = "file_server"
+            if "condition_pref" in req_data:
+                req_data["condition_pref"] = "any"
+
+            hasil_default = server_recommender.recommend(req_data, catalog_df)
+            part_lookup = (
+                catalog_df.set_index("part_id").to_dict(orient="index")
+                if "part_id" in catalog_df.columns
+                else {}
+            )
+            komponen_list = []
+            for part_id, qty in hasil_default.get("config", []):
+                info = part_lookup.get(part_id, {})
+                harga_satuan = info.get("price_idr", 0)
+                komponen_list.append(
+                    {
+                        "category": info.get("category") or info.get("type") or "-",
+                        "name": info.get("name") or info.get("part_name") or part_id,
+                        "qty": qty,
+                        "subtotal_idr": (
+                            harga_satuan * qty if pd.notna(harga_satuan) else 0
+                        ),
+                    }
+                )
+            specs = {
+                "form_factor": hasil_default.get("form", "tower"),
+                "tier": hasil_default.get("tier", "hemat"),
+                "storage_layout": hasil_default.get("storage_desc", ""),
+                "total_estimasi_idr": hasil_default.get("total_price_idr", 0),
+                "daftar_komponen": komponen_list,
+            }
+            simulasi.use_case = "file_server (paket awal UMKM)"
+
+        if komponen_list:
+            rincian_part = "\n".join(
+                f"  - [{p['category']}] {p['name']} (x{p['qty']}) = Rp{int(p['subtotal_idr']):,}"
+                for p in komponen_list
+            )
+            catalog_context = (
+                f"Hasil Simulasi Model Rekomendasi Part Server (Kategori: {simulasi.use_case}):\n"
+                f"- Total Estimasi Paket Awal: Rp{int(specs.get('total_estimasi_idr', 0)):,}\n"
+                f"- Form Factor & Tier: {specs.get('form_factor')} ({specs.get('tier')})\n"
+                f"- Layout Storage: {specs.get('storage_layout')}\n"
+                f"- Rincian Komponen:\n{rincian_part}\n"
+                "Instruksi: Sebutkan angka Total Estimasi Paket Awal dan rincian komponen utama di atas secara jelas "
+                "sebagai gambaran budget awal server termurah, lalu arahkan klien ke fitur Rekomendasi Part Server di website."
+            )
+        else:
+            catalog_context = (
+                "Fokus layanan IT Solution: server on-premise (CCTV/NVR, NAS, Database/ERP, Web Hosting) "
+                "lebih hemat biaya jangka panjang dibanding cloud. Arahkan klien ke fitur Rekomendasi Part Server di website."
+            )
+
+    # Alur 4: Pemesanan & Garansi
     elif intent == "pemesanan_garansi":
         catalog_context = (
             "SOP Resmi: Konsultasi -> MoU -> DP 40%-50% & pelunasan akhir -> "
             "Garansi 1 bulan -> Opsi Technical Support mulai Rp2.000.000/bulan."
         )
+
+    # Alur 5: Produk 3D Printing & Umum -> Ambil dari katalog 3D
     else:
         top_k = 3 if intent == "tanya_produk_3d" else 2
         matched_products = search_3d_catalog(query=user_text, top_k=top_k)
