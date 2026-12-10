@@ -21,6 +21,13 @@ from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+# Pastikan direktori induk project masuk ke sys.path untuk import server_data
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SERVER_DATA_DIR = os.path.join(BASE_DIR, "server_data")
+for path_dir in (BASE_DIR, SERVER_DATA_DIR):
+    if path_dir not in sys.path:
+        sys.path.insert(0, path_dir)
+
 # ==============================================================================
 # BLOK 1: KONFIGURASI & INISIALISASI APLIKASI
 # ==============================================================================
@@ -309,6 +316,7 @@ def clean_query(text: str) -> str:
 
 
 def format_catalog_part_name(info: dict, part_id: str) -> str:
+    """Menggabungkan brand dan model part server agar mudah dibaca pengguna."""
     brand_val = str(info.get("brand") or "").strip()
     model_val = str(
         info.get("model") or info.get("name") or info.get("part_name") or ""
@@ -393,9 +401,6 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
     dengan mesin rekomendasi dan kompatibilitas dari folder server_data/.
     """
     if model_server_bundle is not None:
-        server_data_dir = os.path.join(os.path.dirname(__file__), "server_data")
-        if server_data_dir not in sys.path:
-            sys.path.insert(0, server_data_dir)
         from server_data import recommender as server_recommender
 
         raw_text = f"{req.use_case} {req.notes or ''}".strip()
@@ -625,6 +630,58 @@ def endpoint_recommend_3d(payload: Recommend3DRequest):
     )
 
 
+@app.get(
+    "/api/recommend/3d/trending",
+    response_model=Recommend3DResponse,
+    tags=["Rekomendasi"],
+)
+def endpoint_trending_3d(top_k: int = 8):
+    """Mengambil produk 3D printing paling trending."""
+    catalog_df = model_3d_bundle["catalog_df"]
+    if "norm_trending" in catalog_df.columns:
+        sorted_df = catalog_df.sort_values(by="norm_trending", ascending=False)
+    elif "trending_score" in catalog_df.columns:
+        sorted_df = catalog_df.sort_values(by="trending_score", ascending=False)
+    else:
+        sorted_df = catalog_df
+
+    top_df = sorted_df.head(top_k)
+    items = []
+    for idx, row in top_df.iterrows():
+        filament_val = row.get("est_filament_gram", row.get("filament_gram", 0.0))
+        price_val = row.get("est_price_idr", row.get("price_idr", 0.0))
+        items.append(
+            {
+                "design_id": str(row.get("design_id", f"ITEM-{idx}")),
+                "title": str(row.get("title", "Produk 3D Printing")),
+                "category": str(row.get("category", "General")),
+                "recommended_material": str(
+                    row.get("recommended_material", row.get("material", "PLA"))
+                ),
+                "est_filament_gram": (
+                    0.0 if pd.isna(filament_val) else float(filament_val)
+                ),
+                "est_price_idr": 0.0 if pd.isna(price_val) else float(price_val),
+                "trend_tier": str(row.get("trend_tier", "Standard")),
+                "thumbnail_url": (
+                    ""
+                    if pd.isna(row.get("thumbnail_url"))
+                    else str(row.get("thumbnail_url", ""))
+                ),
+                "source_url": (
+                    ""
+                    if pd.isna(row.get("source_url"))
+                    else str(row.get("source_url", ""))
+                ),
+                "similarity_score": float(row.get("norm_trending", 1.0)),
+            }
+        )
+    return Recommend3DResponse(
+        total_found=len(items),
+        recommendations=items,
+    )
+
+
 @app.post(
     "/api/recommend/server",
     response_model=RecommendServerResponse,
@@ -654,6 +711,11 @@ def endpoint_sync_makerworld(
         )
 
     new_df = pd.DataFrame([record.model_dump() for record in payload.records])
+    max_trend = new_df["trending_score"].max()
+    new_df["norm_trending"] = (
+        new_df["trending_score"] / max_trend if max_trend > 0 else 0.0
+    )
+
     corpus_clean = new_df["search_corpus"].fillna("").apply(clean_query)
 
     new_vectorizer = TfidfVectorizer(
@@ -804,9 +866,6 @@ def endpoint_chat(payload: ChatRequest):
 
         # Jika input terlalu singkat/umum sehingga butuh klarifikasi, pakai simulasi paket dasar
         if not komponen_list and model_server_bundle is not None:
-            server_data_dir = os.path.join(os.path.dirname(__file__), "server_data")
-            if server_data_dir not in sys.path:
-                sys.path.insert(0, server_data_dir)
             from server_data import recommender as server_recommender
 
             catalog_df = model_server_bundle["catalog_df"]
@@ -853,7 +912,6 @@ def endpoint_chat(payload: ChatRequest):
             daftar_ringkas = "\n".join(
                 f"  - {p['category']}: {p['name']} (x{p['qty']})" for p in komponen_list
             )
-            catatan_budget = ""
             if (
                 budget_terdeteksi is not None
                 and total_paket > 0
