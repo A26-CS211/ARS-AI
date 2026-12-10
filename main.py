@@ -284,7 +284,7 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
 ### INFORMASI RESMI PERUSAHAAN (BASIS PENGETAHUAN)
 1. **Layanan IT Solution:**
    - Konsultasi kebutuhan teknis klien (seperti server CCTV, NAS, CRM, Web Hosting, dan Virtualization).
-   - Merekomendasikan spesifikasi server *on-premise* (lebih hemat biaya jangka panjang dibanding *cloud*) serta bantuan pemilihan rekomendasi *part* server.
+   - Merekomendasikan spesifikasi server *on-premise* serta rincian komponen dan estimasi biayanya langsung di chat.
 2. **Layanan 3D Printing:**
    - Jasa cetak 3D *custom* (menggunakan material PLA dan PETG), fitur *Slicer* 3D model di website, serta rekomendasi desain produk 3D printing dari katalog kami.
 3. **Alur Pemesanan, Garansi & Support:**
@@ -294,7 +294,7 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
    - **{PIC_NAME}** ({PIC_ROLE}) — WhatsApp: **{PIC_WHATSAPP}** | Email: **{PIC_EMAIL}**.
 
 ### ATURAN JAWABAN & GUARDRAIL (WAJIB DIPATUHI)
-- **Gaya Bahasa:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, langsung ke inti pertanyaan, dan mudah dipahami pelaku UMKM.
+- **Gaya Bahasa & Salam Pembuka:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, langsung ke inti pertanyaan, dan mudah dipahami pelaku UMKM. Berikan salam pembuka singkat (seperti "Halo!" atau "Hai!") HANYA jika pengguna menyapa di awal (misalnya "halo", "hai", "permisi", "selamat pagi/siang/sore/malam") atau memulai percakapan baru. Jika pengguna langsung bertanya atau melanjutkan obrolan, langsung jawab intinya tanpa mengulang kalimat "Halo! Terima kasih telah menghubungi PT Andalan Rapih Sejahtera." Jangan mengawali jawaban biasa dengan kata "Maaf" (kecuali saat menolak di luar topik atau menanggapi keluhan/kendala), dan jangan membandingkan dengan *cloud* kecuali ditanyakan. Saat menyebutkan komponen server, cukup gunakan nama/jenis komponen yang jelas bagi orang awam dan JANGAN menampilkan kode ID internal seperti `CPU-007`, `MB-006`, `STO-011`, atau `UPS-002`.
 - **Anti-Spaming Kontak:** JANGAN menyertakan kalimat ajakan konsultasi atau detail kontak WhatsApp/email PIC di akhir setiap jawaban. Cantumkan kontak PIC HANYA jika pengguna secara eksplisit menanyakan kontak, negosiasi harga akhir, pembuatan MoU, atau menyampaikan keluhan/garansi.
 - **Akurasi Data (Anti-Halusinasi):** Jika pengguna menanyakan produk 3D printing atau estimasi harga/komponen server, HANYA gunakan data yang tercantum pada bagian `[KONTEKS KATALOG TERKAIT]`. Jangan pernah mengarang angka harga, promo, atau layanan di luar informasi resmi di atas.
 - **BATASAN TOPIK KETAT (GUARDRAIL):** Anda HANYA boleh menjawab pertanyaan seputar **PT Andalan Rapih Sejahtera**, **IT Solution / Server / Jaringan**, dan **3D Printing**. Jika pengguna bertanya di luar topik tersebut (misalnya resep masakan, politik, kesehatan, tugas kuliah koding, gosip, kripto, olahraga, hiburan), tolak dengan sopan dalam 1-2 kalimat singkat dan tawarkan bantuan terkait layanan perusahaan.
@@ -306,6 +306,16 @@ def clean_query(text: str) -> str:
     cleaned = html.unescape(str(text)).lower()
     cleaned = re.sub(r"[^a-z0-9\s]", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def format_catalog_part_name(info: dict, part_id: str) -> str:
+    brand_val = str(info.get("brand") or "").strip()
+    model_val = str(
+        info.get("model") or info.get("name") or info.get("part_name") or ""
+    ).strip()
+    if brand_val and model_val and not model_val.lower().startswith(brand_val.lower()):
+        return f"{brand_val} {model_val}"
+    return model_val or brand_val or part_id
 
 
 def search_3d_catalog(
@@ -449,12 +459,7 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
         daftar_part = []
         for part_id, qty in hasil.get("config", []):
             info = part_lookup.get(part_id, {})
-            nama_part = (
-                info.get("name")
-                or info.get("part_name")
-                or info.get("model")
-                or part_id
-            )
+            nama_part = format_catalog_part_name(info, part_id)
             kategori = info.get("category") or info.get("type") or "-"
             harga_satuan = info.get("price_idr", 0)
             daftar_part.append(
@@ -720,6 +725,19 @@ def endpoint_chat(payload: ChatRequest):
     ):
         intent = "konsultasi_server" if "server" in cleaned_lower else "umum_llm"
 
+    frasa_tanya_fitur = (
+        "ini fitur apa",
+        "fitur apa",
+        "bisa apa",
+        "kamu siapa",
+        "siapa ini",
+        "apa ini",
+    )
+    if intent == "di_luar_cakupan" and any(
+        f in cleaned_lower for f in frasa_tanya_fitur
+    ):
+        intent = "umum_llm"
+
     # Alur 1: Pertanyaan di luar cakupan bisnis -> tolak sopan langsung (hemat kuota LLM)
     if intent == "di_luar_cakupan":
         return ChatResponse(
@@ -732,10 +750,32 @@ def endpoint_chat(payload: ChatRequest):
 
     # Alur 2: Keluhan atau permintaan kontak pimpinan -> eskalasi langsung ke PIC resmi
     if intent == "keluhan_pic":
+        kata_keluhan_saja = {
+            "komplain",
+            "keluhan",
+            "rusak",
+            "cacat",
+            "retak",
+            "patah",
+            "telat",
+            "terlambat",
+            "error",
+            "mati",
+            "down",
+            "gangguan",
+            "kecewa",
+            "klaim",
+        }
+        is_keluhan = any(k in cleaned_lower.split() for k in kata_keluhan_saja)
+        pembuka = (
+            "Mohon maaf atas ketidaknyamanan atau kendala yang Anda alami. "
+            "Untuk penanganan keluhan, klaim garansi, maupun negosiasi langsung, silakan hubungi PIC resmi kami:\n"
+            if is_keluhan
+            else "Untuk informasi kontak, negosiasi, maupun diskusi lanjut, silakan hubungi PIC resmi kami:\n"
+        )
         return ChatResponse(
             reply=(
-                "Mohon maaf atas ketidaknyamanan atau kendala yang Anda alami. "
-                "Untuk penanganan keluhan, klaim garansi, maupun negosiasi langsung, silakan hubungi PIC resmi kami:\n"
+                f"{pembuka}"
                 f"- **{PIC_NAME}** ({PIC_ROLE})\n"
                 f"- **WhatsApp:** {PIC_WHATSAPP}\n"
                 f"- **Email:** {PIC_EMAIL}"
@@ -743,15 +783,26 @@ def endpoint_chat(payload: ChatRequest):
             model_used=LLM_MODEL,
         )
 
-    # Alur 3: Konsultasi Server -> Ambil simulasi nyata dari model rekomendasi part server (RAG Server)
+    # Alur 3: Konsultasi Server -> Deteksi budget + simulasi nyata dari model part server
     if intent == "konsultasi_server":
+        budget_terdeteksi: Optional[float] = None
+        match_juta = re.search(
+            r"(?:rp\s*)?(\d+(?:[.,]\d+)?)\s*(?:jt|juta)\b", cleaned_lower
+        )
+        if match_juta:
+            budget_terdeteksi = float(match_juta.group(1).replace(",", ".")) * 1_000_000
+
         simulasi = recommend_server_parts(
-            RecommendServerRequest(use_case=user_text, notes=user_text)
+            RecommendServerRequest(
+                use_case=user_text,
+                budget_idr=budget_terdeteksi,
+                notes=user_text,
+            )
         )
         specs = simulasi.estimated_specs
         komponen_list = specs.get("daftar_komponen", [])
 
-        # Jika input terlalu singkat/umum (misal tanya "server paling murah"), jalankan simulasi paket dasar langsung
+        # Jika input terlalu singkat/umum sehingga butuh klarifikasi, pakai simulasi paket dasar
         if not komponen_list and model_server_bundle is not None:
             server_data_dir = os.path.join(os.path.dirname(__file__), "server_data")
             if server_data_dir not in sys.path:
@@ -763,6 +814,8 @@ def endpoint_chat(payload: ChatRequest):
             req_data["request_id"] = "API-CHAT-DEFAULT"
             req_data["request_text"] = "server file sharing kantor 10 orang"
             req_data["use_case"] = "file_server"
+            if budget_terdeteksi is not None and "budget_idr" in req_data:
+                req_data["budget_idr"] = budget_terdeteksi
             if "condition_pref" in req_data:
                 req_data["condition_pref"] = "any"
 
@@ -779,7 +832,7 @@ def endpoint_chat(payload: ChatRequest):
                 komponen_list.append(
                     {
                         "category": info.get("category") or info.get("type") or "-",
-                        "name": info.get("name") or info.get("part_name") or part_id,
+                        "name": format_catalog_part_name(info, part_id),
                         "qty": qty,
                         "subtotal_idr": (
                             harga_satuan * qty if pd.notna(harga_satuan) else 0
@@ -793,26 +846,43 @@ def endpoint_chat(payload: ChatRequest):
                 "total_estimasi_idr": hasil_default.get("total_price_idr", 0),
                 "daftar_komponen": komponen_list,
             }
-            simulasi.use_case = "file_server (paket awal UMKM)"
+            simulasi.use_case = "file_server (paket awal)"
 
+        total_paket = int(specs.get("total_estimasi_idr", 0))
         if komponen_list:
-            rincian_part = "\n".join(
-                f"  - [{p['category']}] {p['name']} (x{p['qty']}) = Rp{int(p['subtotal_idr']):,}"
-                for p in komponen_list
+            daftar_ringkas = "\n".join(
+                f"  - {p['category']}: {p['name']} (x{p['qty']})" for p in komponen_list
             )
+            catatan_budget = ""
+            if (
+                budget_terdeteksi is not None
+                and total_paket > 0
+                and budget_terdeteksi < total_paket
+            ):
+                catatan_budget = (
+                    f"Catatan Budget: Anggaran klien (Rp{int(budget_terdeteksi):,}) di bawah "
+                    f"estimasi paket awal server on-premise pada katalog (Rp{total_paket:,}). "
+                    "Jelaskan singkat dan wajar bahwa paket awal katalog mulai dari angka tersebut. "
+                    "Tulis nama komponen saja tanpa kode ID internal, tanpa menyebut cloud, dan tanpa penutup panjang."
+                )
+            else:
+                catatan_budget = (
+                    "Sebutkan Total Estimasi Paket Awal dan komponen utamanya secara singkat "
+                    "(tulis nama komponen saja tanpa kode ID internal, tanpa menyebut cloud, dan tanpa penutup panjang)."
+                )
+
             catalog_context = (
                 f"Hasil Simulasi Model Rekomendasi Part Server (Kategori: {simulasi.use_case}):\n"
-                f"- Total Estimasi Paket Awal: Rp{int(specs.get('total_estimasi_idr', 0)):,}\n"
+                f"- Total Estimasi Paket Awal: Rp{total_paket:,}\n"
                 f"- Form Factor & Tier: {specs.get('form_factor')} ({specs.get('tier')})\n"
                 f"- Layout Storage: {specs.get('storage_layout')}\n"
-                f"- Rincian Komponen:\n{rincian_part}\n"
-                "Instruksi: Sebutkan angka Total Estimasi Paket Awal dan rincian komponen utama di atas secara jelas "
-                "sebagai gambaran budget awal server termurah, lalu arahkan klien ke fitur Rekomendasi Part Server di website."
+                f"- Daftar Komponen:\n{daftar_ringkas}\n"
+                f"{catatan_budget}"
             )
         else:
             catalog_context = (
                 "Fokus layanan IT Solution: server on-premise (CCTV/NVR, NAS, Database/ERP, Web Hosting) "
-                "lebih hemat biaya jangka panjang dibanding cloud. Arahkan klien ke fitur Rekomendasi Part Server di website."
+                "lebih hemat biaya jangka panjang dibanding cloud. Jelaskan singkat tanpa kalimat penutup bertele-tele."
             )
 
     # Alur 4: Pemesanan & Garansi
