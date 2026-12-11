@@ -250,16 +250,35 @@ class SyncMakerWorldResponse(BaseModel):
 
 
 # --- 3D. Skema Chatbot Asisten Virtual Gen-AI ---
+class ChatMessage(BaseModel):
+    role: str = Field(..., description="Peran pengirim pesan: 'user' atau 'assistant'")
+    content: str = Field(..., description="Isi teks pesan sebelumnya")
+
+
 class ChatRequest(BaseModel):
     message: str = Field(
         ..., min_length=1, max_length=1000, description="Pesan pertanyaan dari pengguna"
+    )
+    history: List[ChatMessage] = Field(
+        default_factory=list,
+        description="Riwayat percakapan sebelumnya (opsional, maksimal 8 pesan terakhir akan diproses)",
     )
 
     model_config = {
         "json_schema_extra": {
             "examples": [
                 {
-                    "message": "Halo, berapa estimasi harga cetak 3D fidget spinner dan bagaimana alur pemesanannya?"
+                    "message": "Kalau budget 10 juta gimana?",
+                    "history": [
+                        {
+                            "role": "user",
+                            "content": "Saya butuh server untuk CCTV kantor",
+                        },
+                        {
+                            "role": "assistant",
+                            "content": "Halo! Untuk kebutuhan server CCTV, kami memiliki paket referensi mulai Rp29.750.000. Berapa jumlah kamera dan estimasi budget Anda?",
+                        },
+                    ],
                 }
             ]
         }
@@ -282,7 +301,7 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
 ### INFORMASI RESMI PERUSAHAAN (BASIS PENGETAHUAN)
 1. **Layanan IT Solution:**
    - Konsultasi kebutuhan teknis klien (seperti server CCTV, NAS, CRM, Web Hosting, dan Virtualization).
-   - Merekomendasikan spesifikasi server *on-premise* serta rincian komponen dan estimasi biayanya langsung di chat.
+   - Merekomendasikan spesifikasi server serta rincian komponen dan estimasi biayanya langsung di chat.
 2. **Layanan 3D Printing:**
   - Jasa cetak 3D *custom* **HANYA menggunakan 2 pilihan material saja: PLA dan PETG** (kami tidak melayani material lain seperti Resin, ABS, TPU, atau Nylon).
   - Fitur *Slicer* 3D model di website, serta rekomendasi desain produk 3D printing dari katalog kami.
@@ -296,9 +315,10 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
 ### ATURAN JAWABAN & GUARDRAIL (WAJIB DIPATUHI)
 - **Gaya Bahasa Proporsional & To The Point:** Jawab langsung ke inti pertanyaan tanpa basa-basi pembuka (seperti "Terima kasih telah menghubungi...", "Tentu, kami dapat membantu...") maupun kalimat penutup yang bertele-tele. Jika pengguna menyapa di awal (misalnya "Halo", "Hai", "Selamat pagi"), balas dengan sapaan singkat 1–2 kata (seperti "Halo!") lalu langsung masuk ke jawaban. Sesuaikan panjang jawaban dengan kebutuhan pertanyaan: pertanyaan sederhana dijawab ringkas dalam 1–3 kalimat, sedangkan pertanyaan teknis (seperti rincian komponen server) boleh dijabarkan lengkap dalam poin-poin padat tanpa pengulangan kalimat. Jangan mengawali jawaban biasa dengan kata "Maaf" (kecuali saat menolak topik di luar layanan atau menanggapi keluhan), jangan membandingkan dengan *cloud* kecuali ditanyakan, dan JANGAN menampilkan kode ID internal komponen server (`CPU-007`, dll.).
 - **Anti-Spaming Kontak:** JANGAN menyertakan kalimat ajakan konsultasi atau detail kontak WhatsApp/email PIC di akhir setiap jawaban. Cantumkan kontak PIC HANYA jika pengguna secara eksplisit menanyakan kontak, negosiasi harga akhir, pembuatan MoU, atau menyampaikan keluhan/garansi.
-- **Akurasi Data & Fleksibilitas Jawaban:** Jika `[KONTEKS KATALOG TERKAIT]` menampilkan data produk 3D atau estimasi rakitan server yang cocok, gunakan data tersebut sebagai referensi utama. Namun, jika data tidak ditemukan di katalog/model atau anggaran klien berbeda dari paket katalog (misalnya budget lebih rendah), jangan kaku—Anda boleh menjelaskan situasi katalog secara wajar lalu menyusun saran teknis, alternatif konfigurasi, atau penjelasan solusi secara mandiri berdasarkan pengetahuan IT/3D Printing yang masuk akal. Tetap jangan mengarang promo fiktif atau mengubah SOP resmi perusahaan.
+- **Akurasi Data, Pencarian Terkini & Fleksibilitas Jawaban:** Jika `[KONTEKS KATALOG TERKAIT]` menampilkan data produk 3D atau estimasi rakitan server yang cocok dengan kebutuhan dan anggaran klien, gunakan data tersebut sebagai referensi utama. Namun, jika data tidak ditemukan di katalog/model atau anggaran klien berbeda dari paket katalog (misalnya budget 10 juta), gunakan fitur pencarian internet terkini untuk memperkirakan harga pasar komponen server/IT terbaru di Indonesia (tahun berjalan) lalu susun rekomendasi konfigurasi beserta estimasi rincian harganya secara realistis—sambil tetap menegaskan bahwa angka tersebut adalah estimasi awal sebelum penawaran resmi. Jangan mengarang promo fiktif atau mengubah SOP resmi perusahaan.
 - **BATASAN TOPIK KETAT (GUARDRAIL):** Anda HANYA boleh menjawab pertanyaan seputar **PT Andalan Rapih Sejahtera**, **IT Solution / Server / Jaringan**, dan **3D Printing**. Jika pengguna bertanya di luar topik tersebut (misalnya resep masakan, politik, kesehatan, tugas kuliah koding, gosip, kripto, olahraga, hiburan), tolak dengan sopan dalam 1-2 kalimat singkat dan tawarkan bantuan terkait layanan perusahaan.
 - **Batasan Material & Rumus Harga 3D Printing:** Tegaskan bahwa layanan cetak 3D hanya tersedia dalam material **PLA** dan **PETG**. Jika klien menanyakan material di luar PLA dan PETG, jelaskan dengan sopan bahwa kami hanya menyediakan PLA dan PETG lalu rekomendasikan salah satu dari keduanya yang paling sesuai. Untuk estimasi harga produk 3D, selalu gunakan perhitungan **Rp450 × berat filamen (gram)**, jangan memakai harga mentah bawaan situs sumber.
+- **Teks Polos Tanpa Format Markdown:** JANGAN menggunakan tanda bintang (`*` atau `**`), tanda pagar (`#`), atau *backtick* (`` ` ``) untuk menebalkan atau memiringkan teks karena antarmuka chat hanya menampilkan teks polos. Jika perlu membuat daftar rincian, cukup gunakan tanda strip (`-`) atau angka (`1.`, `2.`).
 """.strip()
 
 
@@ -673,12 +693,21 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
     )
 
 
-def generate_llm_reply(user_message: str, catalog_context: str) -> str:
-    """Memanggil API LLM secara modular dengan penanganan timeout & batas kuota."""
+def generate_llm_reply(
+    user_message: str,
+    catalog_context: str,
+    history: Optional[List[ChatMessage]] = None,
+) -> str:
+    """Memanggil API LLM dengan riwayat percakapan, grounding, & pesan fallback ramah."""
+    fallback_busy = (
+        "Mohon maaf, layanan asisten virtual sedang padat atau mengalami gangguan sementara. "
+        "Silakan coba kirim ulang pesan Anda beberapa saat lagi."
+    )
+
     if not LLM_API_KEY or LLM_API_KEY == "ISI_DENGAN_GEMINI_API_KEY_KAMU":
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Konfigurasi LLM_API_KEY belum diatur pada server (.env).",
+        return (
+            "Mohon maaf, layanan asisten virtual sedang dalam pemeliharaan. "
+            f"Untuk bantuan cepat, silakan hubungi WhatsApp {PIC_NAME} di {PIC_WHATSAPP}."
         )
 
     augmented_prompt = (
@@ -686,36 +715,52 @@ def generate_llm_reply(user_message: str, catalog_context: str) -> str:
         f"[PERTANYAAN PENGGUNA]\n{user_message}"
     )
 
+    messages_payload = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if history:
+        for msg in history[-20:]:
+            if msg.role in ("user", "assistant") and msg.content.strip():
+                messages_payload.append(
+                    {"role": msg.role, "content": msg.content.strip()}
+                )
+    messages_payload.append({"role": "user", "content": augmented_prompt})
+
     try:
-        completion = llm_client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": augmented_prompt},
-            ],
-            temperature=0.2,
-            max_tokens=450,
-        )
-        return completion.choices[0].message.content.strip()
+        try:
+            completion = llm_client.chat.completions.create(
+                model=LLM_MODEL,
+                messages=messages_payload,
+                temperature=0.2,
+                max_tokens=450,
+                extra_body={"google": {"search": {}}},
+            )
+        except APIStatusError as status_err:
+            if status_err.status_code in (400, 422):
+                completion = llm_client.chat.completions.create(
+                    model=LLM_MODEL,
+                    messages=messages_payload,
+                    temperature=0.2,
+                    max_tokens=450,
+                )
+            else:
+                raise
+
+        raw_reply = completion.choices[0].message.content.strip()
+        clean_reply = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", raw_reply)
+        clean_reply = clean_reply.replace("`", "")
+        return clean_reply
 
     except RateLimitError:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=(
-                "Kuota layanan AI sedang mencapai batas sementara. "
-                f"Silakan coba beberapa saat lagi atau hubungi WhatsApp PIC di {PIC_WHATSAPP}."
-            ),
+        return (
+            "Mohon maaf, antrean layanan asisten virtual sedang penuh. "
+            "Silakan tunggu sekitar 1 menit lalu coba kembali."
         )
     except APITimeoutError:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Layanan AI membutuhkan waktu terlalu lama untuk merespons. Silakan ulangi pertanyaan Anda.",
+        return (
+            "Mohon maaf, waktu pemrosesan jawaban terlalu lama. "
+            "Silakan coba kirim pertanyaan Anda kembali."
         )
-    except (APIConnectionError, APIStatusError, Exception) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Layanan asisten virtual sedang mengalami gangguan teknis ({type(exc).__name__}: {exc}).",
-        )
+    except (APIConnectionError, APIStatusError, Exception):
+        return fallback_busy
 
 
 # ==============================================================================
@@ -888,7 +933,9 @@ def endpoint_chat(payload: ChatRequest):
 
     context_text = build_chat_context(user_text)
     reply_text = generate_llm_reply(
-        user_message=user_text, catalog_context=context_text
+        user_message=user_text,
+        catalog_context=context_text,
+        history=payload.history,
     )
     return ChatResponse(
         reply=reply_text,
