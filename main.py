@@ -49,7 +49,6 @@ PIC_EMAIL = os.getenv("PIC_EMAIL", "[EMAIL_PIC_RESMI]")
 
 MODEL_3D_PATH = os.path.join("models", "product_recommender_model.joblib")
 MODEL_SERVER_PATH = os.path.join("models", "server_recommender_model.joblib")
-MODEL_INTENT_PATH = os.path.join("models", "intent_classifier_model.joblib")
 
 # Inisialisasi client LLM (kompatibel dengan Google Gemini API OpenAI endpoint)
 llm_client = OpenAI(
@@ -78,7 +77,7 @@ app.add_middleware(
 
 
 # ==============================================================================
-# BLOK 2: PEMUATAN ARTEFAK MODEL (3D PRINTING, PART SERVER, & INTENT ROUTER)
+# BLOK 2: PEMUATAN ARTEFAK MODEL (3D PRINTING & PART SERVER)
 # ==============================================================================
 
 
@@ -98,17 +97,9 @@ def load_server_model(path: str) -> Optional[dict]:
     return joblib.load(path)
 
 
-def load_intent_model(path: str) -> Optional[dict]:
-    """Memuat artefak model klasifikasi intent chatbot jika tersedia."""
-    if not os.path.exists(path):
-        return None
-    return joblib.load(path)
-
-
 # Muat seluruh model saat server pertama kali dijalankan
 model_3d_bundle = load_3d_model(MODEL_3D_PATH)
 model_server_bundle = load_server_model(MODEL_SERVER_PATH)
-model_intent_bundle = load_intent_model(MODEL_INTENT_PATH)
 last_catalog_sync: Optional[str] = None
 
 
@@ -282,7 +273,7 @@ class ChatResponse(BaseModel):
 
 
 # ==============================================================================
-# BLOK 4: FUNGSI INTI (PREPROCESSING, REKOMENDASI, INTENT ROUTER, & LLM)
+# BLOK 4: FUNGSI INTI (PREPROCESSING, REKOMENDASI, & LLM)
 # ==============================================================================
 
 SYSTEM_PROMPT = f"""
@@ -293,7 +284,9 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
    - Konsultasi kebutuhan teknis klien (seperti server CCTV, NAS, CRM, Web Hosting, dan Virtualization).
    - Merekomendasikan spesifikasi server *on-premise* serta rincian komponen dan estimasi biayanya langsung di chat.
 2. **Layanan 3D Printing:**
-   - Jasa cetak 3D *custom* (menggunakan material PLA dan PETG), fitur *Slicer* 3D model di website, serta rekomendasi desain produk 3D printing dari katalog kami.
+  - Jasa cetak 3D *custom* **HANYA menggunakan 2 pilihan material saja: PLA dan PETG** (kami tidak melayani material lain seperti Resin, ABS, TPU, atau Nylon).
+  - Fitur *Slicer* 3D model di website, serta rekomendasi desain produk 3D printing dari katalog kami.
+  - **Patokan Estimasi Harga Cetak 3D:** **Rp450 per gram** (`450 × berat filamen dalam gram`). Jika pengguna menanyakan estimasi harga cetak berdasarkan berat gram tertentu, langsung bantu hitungkan menggunakan rumus `450 × gram`.
 3. **Alur Pemesanan, Garansi & Support:**
    - Alur kerja sama: Konsultasi kebutuhan teknis -> negosiasi biaya & penandatanganan MoU -> pembayaran bertahap (**DP 40%-50%** sesuai prioritas pengadaan barang, pelunasan di akhir).
    - Layanan purna jual: **Garansi 1 bulan** setelah selesai pengerjaan, serta opsi langganan ***technical support*** mulai dari **Rp2.000.000/bulan** (menyesuaikan skala infrastruktur).
@@ -301,11 +294,162 @@ Anda adalah Asisten Virtual Resmi untuk **PT Andalan Rapih Sejahtera**, perusaha
    - **{PIC_NAME}** ({PIC_ROLE}) — WhatsApp: **{PIC_WHATSAPP}** | Email: **{PIC_EMAIL}**.
 
 ### ATURAN JAWABAN & GUARDRAIL (WAJIB DIPATUHI)
-- **Gaya Bahasa & Salam Pembuka:** Gunakan Bahasa Indonesia yang ramah, profesional, ringkas, langsung ke inti pertanyaan, dan mudah dipahami pelaku UMKM. Berikan salam pembuka singkat (seperti "Halo!" atau "Hai!") HANYA jika pengguna menyapa di awal (misalnya "halo", "hai", "permisi", "selamat pagi/siang/sore/malam") atau memulai percakapan baru. Jika pengguna langsung bertanya atau melanjutkan obrolan, langsung jawab intinya tanpa mengulang kalimat "Halo! Terima kasih telah menghubungi PT Andalan Rapih Sejahtera." Jangan mengawali jawaban biasa dengan kata "Maaf" (kecuali saat menolak di luar topik atau menanggapi keluhan/kendala), dan jangan membandingkan dengan *cloud* kecuali ditanyakan. Saat menyebutkan komponen server, cukup gunakan nama/jenis komponen yang jelas bagi orang awam dan JANGAN menampilkan kode ID internal seperti `CPU-007`, `MB-006`, `STO-011`, atau `UPS-002`.
+- **Gaya Bahasa Proporsional & To The Point:** Jawab langsung ke inti pertanyaan tanpa basa-basi pembuka (seperti "Terima kasih telah menghubungi...", "Tentu, kami dapat membantu...") maupun kalimat penutup yang bertele-tele. Jika pengguna menyapa di awal (misalnya "Halo", "Hai", "Selamat pagi"), balas dengan sapaan singkat 1–2 kata (seperti "Halo!") lalu langsung masuk ke jawaban. Sesuaikan panjang jawaban dengan kebutuhan pertanyaan: pertanyaan sederhana dijawab ringkas dalam 1–3 kalimat, sedangkan pertanyaan teknis (seperti rincian komponen server) boleh dijabarkan lengkap dalam poin-poin padat tanpa pengulangan kalimat. Jangan mengawali jawaban biasa dengan kata "Maaf" (kecuali saat menolak topik di luar layanan atau menanggapi keluhan), jangan membandingkan dengan *cloud* kecuali ditanyakan, dan JANGAN menampilkan kode ID internal komponen server (`CPU-007`, dll.).
 - **Anti-Spaming Kontak:** JANGAN menyertakan kalimat ajakan konsultasi atau detail kontak WhatsApp/email PIC di akhir setiap jawaban. Cantumkan kontak PIC HANYA jika pengguna secara eksplisit menanyakan kontak, negosiasi harga akhir, pembuatan MoU, atau menyampaikan keluhan/garansi.
-- **Akurasi Data (Anti-Halusinasi):** Jika pengguna menanyakan produk 3D printing atau estimasi harga/komponen server, HANYA gunakan data yang tercantum pada bagian `[KONTEKS KATALOG TERKAIT]`. Jangan pernah mengarang angka harga, promo, atau layanan di luar informasi resmi di atas.
+- **Akurasi Data & Fleksibilitas Jawaban:** Jika `[KONTEKS KATALOG TERKAIT]` menampilkan data produk 3D atau estimasi rakitan server yang cocok, gunakan data tersebut sebagai referensi utama. Namun, jika data tidak ditemukan di katalog/model atau anggaran klien berbeda dari paket katalog (misalnya budget lebih rendah), jangan kaku—Anda boleh menjelaskan situasi katalog secara wajar lalu menyusun saran teknis, alternatif konfigurasi, atau penjelasan solusi secara mandiri berdasarkan pengetahuan IT/3D Printing yang masuk akal. Tetap jangan mengarang promo fiktif atau mengubah SOP resmi perusahaan.
 - **BATASAN TOPIK KETAT (GUARDRAIL):** Anda HANYA boleh menjawab pertanyaan seputar **PT Andalan Rapih Sejahtera**, **IT Solution / Server / Jaringan**, dan **3D Printing**. Jika pengguna bertanya di luar topik tersebut (misalnya resep masakan, politik, kesehatan, tugas kuliah koding, gosip, kripto, olahraga, hiburan), tolak dengan sopan dalam 1-2 kalimat singkat dan tawarkan bantuan terkait layanan perusahaan.
+- **Batasan Material & Rumus Harga 3D Printing:** Tegaskan bahwa layanan cetak 3D hanya tersedia dalam material **PLA** dan **PETG**. Jika klien menanyakan material di luar PLA dan PETG, jelaskan dengan sopan bahwa kami hanya menyediakan PLA dan PETG lalu rekomendasikan salah satu dari keduanya yang paling sesuai. Untuk estimasi harga produk 3D, selalu gunakan perhitungan **Rp450 × berat filamen (gram)**, jangan memakai harga mentah bawaan situs sumber.
 """.strip()
+
+
+def build_chat_context(user_message: str) -> str:
+    """
+    Mengambil referensi opsional dari katalog 3D dan model server.
+    Jika data tidak ditemukan atau tidak sesuai budget, beri sinyal ke LLM
+    agar tetap dapat menjawab secara mandiri dalam koridor layanan perusahaan.
+    """
+    cleaned = clean_query(user_message)
+    if not cleaned:
+        return "Tidak ada konteks katalog tambahan."
+
+    context_parts = []
+
+    # 1. Cek apakah pertanyaan terkait Server / IT Infrastructure
+    server_keywords = {
+        "server",
+        "rakit",
+        "spesifikasi",
+        "spek",
+        "cctv",
+        "nvr",
+        "nas",
+        "crm",
+        "erp",
+        "hosting",
+        "database",
+        "virtualization",
+        "jaringan",
+        "on premise",
+        "onpremise",
+        "ram",
+        "prosesor",
+        "processor",
+        "xeon",
+        "storage",
+        "hardisk",
+        "ssd",
+        "raid",
+    }
+    if any(kw in cleaned for kw in server_keywords):
+        budget_terdeteksi: Optional[float] = None
+        match_juta = re.search(r"(?:rp\s*)?(\d+(?:[.,]\d+)?)\s*(?:jt|juta)\b", cleaned)
+        if match_juta:
+            budget_terdeteksi = float(match_juta.group(1).replace(",", ".")) * 1_000_000
+
+        simulasi = recommend_server_parts(
+            RecommendServerRequest(
+                use_case=user_message,
+                budget_idr=budget_terdeteksi,
+                notes=user_message,
+            )
+        )
+        specs = simulasi.estimated_specs
+        komponen_list = specs.get("daftar_komponen", [])
+        total_paket = int(specs.get("total_estimasi_idr", 0))
+
+        if komponen_list:
+            daftar_ringkas = "\n".join(
+                f"  - {p['category']}: {p['name']} (x{p['qty']})" for p in komponen_list
+            )
+            server_info = (
+                f"[REFERENSI MODEL SERVER KATALOG]\n"
+                f"- Kategori Terdeteksi: {simulasi.use_case}\n"
+                f"- Total Estimasi Paket di Katalog: Rp{total_paket:,}\n"
+                f"- Form Factor & Tier: {specs.get('form_factor')} ({specs.get('tier')})\n"
+                f"- Layout Storage: {specs.get('storage_layout')}\n"
+                f"- Daftar Komponen Katalog:\n{daftar_ringkas}"
+            )
+            if (
+                budget_terdeteksi is not None
+                and total_paket > 0
+                and budget_terdeteksi < total_paket
+            ):
+                server_info += (
+                    f"\n- Catatan Anggaran: Budget klien (Rp{int(budget_terdeteksi):,}) "
+                    f"di bawah estimasi paket katalog (Rp{total_paket:,}). "
+                    "Sampaikan estimasi paket katalog secara wajar, lalu bantu berikan gambaran "
+                    "penyesuaian spesifikasi/opsi yang realistis untuk budget tersebut secara mandiri."
+                )
+            context_parts.append(server_info)
+        else:
+            context_parts.append(
+                "[REFERENSI MODEL SERVER KATALOG]\n"
+                "Tidak ada paket rakitan spesifik yang langsung cocok di model katalog untuk input ini. "
+                "Silakan jawab dan bantu analisis kebutuhan teknis atau estimasi konfigurasi server secara mandiri."
+            )
+
+    # 2. Cek apakah pertanyaan terkait Produk / Jasa 3D Printing
+    print3d_keywords = {
+        "3d",
+        "print",
+        "printing",
+        "cetak",
+        "filamen",
+        "filament",
+        "pla",
+        "petg",
+        "slicer",
+        "desain",
+        "design",
+        "model",
+        "produk",
+        "katalog",
+        "fidget",
+        "gantungan",
+        "stand",
+        "holder",
+        "casing",
+        "box",
+        "miniatur",
+    }
+    if any(kw in cleaned for kw in print3d_keywords):
+        matched_products = search_3d_catalog(query=user_message, top_k=3)
+        if matched_products:
+            daftar_3d_lines = []
+            for p in matched_products:
+                mat = p["recommended_material"].upper()
+                if mat not in {"PLA", "PETG"}:
+                    mat = "PLA"
+                gram = float(p.get("est_filament_gram", 0.0))
+                harga_hitung = int(round(gram * 450))
+                if gram > 0:
+                    daftar_3d_lines.append(
+                        f"  - {p['title']} (Material: {mat}, Berat Filamen: {gram:g} gram, "
+                        f"Estimasi Harga: Rp{harga_hitung:,} [450 x {gram:g}g], Tren: {p['trend_tier']})"
+                    )
+                else:
+                    daftar_3d_lines.append(
+                        f"  - {p['title']} (Material: {mat}, Berat Filamen: belum terdata, "
+                        f"Patokan Tarif: Rp450/gram, Tren: {p['trend_tier']})"
+                    )
+            daftar_3d = "\n".join(daftar_3d_lines)
+            context_parts.append(f"[REFERENSI KATALOG 3D PRINTING]\n{daftar_3d}")
+        else:
+            context_parts.append(
+                "[REFERENSI KATALOG 3D PRINTING]\n"
+                "Tidak ditemukan produk yang persis cocok di katalog 3D saat ini. "
+                "Silakan jawab kebutuhan 3D printing klien secara mandiri (hanya gunakan material PLA atau PETG, "
+                "dan sebutkan patokan harga Rp450/gram jika relevan)."
+            )
+
+    if not context_parts:
+        return (
+            "Tidak ada data katalog spesifik yang ditarik untuk pesan ini. "
+            "Jawab pertanyaan secara mandiri menggunakan Basis Pengetahuan Perusahaan "
+            "dan pengetahuan teknis relevan, selama masih dalam batasan topik yang diizinkan."
+        )
+
+    return "\n\n".join(context_parts)
 
 
 def clean_query(text: str) -> str:
@@ -362,17 +506,23 @@ def search_3d_catalog(
 
         filament_val = row.get("est_filament_gram", row.get("filament_gram", 0.0))
         price_val = row.get("est_price_idr", row.get("price_idr", 0.0))
+        gram_clean = 0.0 if pd.isna(filament_val) else float(filament_val)
+        harga_clean = (
+            round(gram_clean * 450, 2)
+            if gram_clean > 0
+            else (0.0 if pd.isna(price_val) else float(price_val))
+        )
+
+        mat_clean = rec_mat.upper() if rec_mat.upper() in {"PLA", "PETG"} else "PLA"
 
         results.append(
             {
                 "design_id": str(row.get("design_id", f"ITEM-{idx}")),
                 "title": str(row.get("title", "Produk 3D Printing")),
                 "category": str(row.get("category", "General")),
-                "recommended_material": rec_mat,
-                "est_filament_gram": (
-                    0.0 if pd.isna(filament_val) else float(filament_val)
-                ),
-                "est_price_idr": 0.0 if pd.isna(price_val) else float(price_val),
+                "recommended_material": mat_clean,
+                "est_filament_gram": gram_clean,
+                "est_price_idr": harga_clean,
                 "trend_tier": str(row.get("trend_tier", "Standard")),
                 "thumbnail_url": (
                     ""
@@ -523,28 +673,6 @@ def recommend_server_parts(req: RecommendServerRequest) -> RecommendServerRespon
     )
 
 
-def predict_chat_intent(user_message: str) -> tuple[str, float]:
-    """Memprediksi intent pesan pengguna untuk mengarahkan alur chatbot (5 kelas)."""
-    if model_intent_bundle is None:
-        return "umum_llm", 0.0
-
-    cleaned = clean_query(user_message)
-    if not cleaned:
-        return "di_luar_cakupan", 1.0
-
-    pipeline = model_intent_bundle["model"]
-    threshold = float(model_intent_bundle.get("confidence_threshold", 0.30))
-
-    proba = pipeline.predict_proba([cleaned])[0]
-    best_idx = int(np.argmax(proba))
-    pred_label = str(pipeline.classes_[best_idx])
-    confidence = float(proba[best_idx])
-
-    if confidence < threshold:
-        return "umum_llm", confidence
-    return pred_label, confidence
-
-
 def generate_llm_reply(user_message: str, catalog_context: str) -> str:
     """Memanggil API LLM secara modular dengan penanganan timeout & batas kuota."""
     if not LLM_API_KEY or LLM_API_KEY == "ISI_DENGAN_GEMINI_API_KEY_KAMU":
@@ -566,7 +694,7 @@ def generate_llm_reply(user_message: str, catalog_context: str) -> str:
                 {"role": "user", "content": augmented_prompt},
             ],
             temperature=0.2,
-            max_tokens=600,
+            max_tokens=450,
         )
         return completion.choices[0].message.content.strip()
 
@@ -604,7 +732,6 @@ def health_check():
         "llm_model": LLM_MODEL,
         "catalog_3d_count": len(model_3d_bundle["catalog_df"]),
         "server_recommender_loaded": model_server_bundle is not None,
-        "intent_classifier_loaded": model_intent_bundle is not None,
         "last_catalog_sync": last_catalog_sync,
     }
 
@@ -650,18 +777,24 @@ def endpoint_trending_3d(top_k: int = 8):
     for idx, row in top_df.iterrows():
         filament_val = row.get("est_filament_gram", row.get("filament_gram", 0.0))
         price_val = row.get("est_price_idr", row.get("price_idr", 0.0))
+        gram_clean = 0.0 if pd.isna(filament_val) else float(filament_val)
+        harga_clean = (
+            round(gram_clean * 450, 2)
+            if gram_clean > 0
+            else (0.0 if pd.isna(price_val) else float(price_val))
+        )
+
+        raw_mat = str(row.get("recommended_material", row.get("material", "PLA")))
+        mat_clean = raw_mat.upper() if raw_mat.upper() in {"PLA", "PETG"} else "PLA"
+
         items.append(
             {
                 "design_id": str(row.get("design_id", f"ITEM-{idx}")),
                 "title": str(row.get("title", "Produk 3D Printing")),
                 "category": str(row.get("category", "General")),
-                "recommended_material": str(
-                    row.get("recommended_material", row.get("material", "PLA"))
-                ),
-                "est_filament_gram": (
-                    0.0 if pd.isna(filament_val) else float(filament_val)
-                ),
-                "est_price_idr": 0.0 if pd.isna(price_val) else float(price_val),
+                "recommended_material": mat_clean,
+                "est_filament_gram": gram_clean,
+                "est_price_idr": harga_clean,
                 "trend_tier": str(row.get("trend_tier", "Standard")),
                 "thumbnail_url": (
                     ""
@@ -745,7 +878,7 @@ def endpoint_sync_makerworld(
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["Chatbot Gen-AI"])
 def endpoint_chat(payload: ChatRequest):
-    """Menjawab pertanyaan pelanggan dengan routing intent & RAG (Katalog 3D + Part Server)."""
+    """Menjawab pertanyaan pelanggan dengan konteks katalog opsional & penalaran LLM."""
     user_text = payload.message.strip()
     if not user_text:
         raise HTTPException(
@@ -753,221 +886,9 @@ def endpoint_chat(payload: ChatRequest):
             detail="Pesan pertanyaan tidak boleh kosong.",
         )
 
-    cleaned_lower = clean_query(user_text)
-    intent, _ = predict_chat_intent(user_text)
-
-    # Guard tambahan: cegah salah tebak keluhan_pic jika tidak ada kata kunci komplain/kontak
-    kata_keluhan_kontak = {
-        "komplain",
-        "keluhan",
-        "rusak",
-        "cacat",
-        "retak",
-        "patah",
-        "telat",
-        "terlambat",
-        "error",
-        "mati",
-        "down",
-        "gangguan",
-        "kecewa",
-        "klaim",
-        "kontak",
-        "whatsapp",
-        "wa",
-        "telepon",
-        "nomor",
-        "email",
-        "komisaris",
-        "pic",
-        "pimpinan",
-    }
-    if intent == "keluhan_pic" and not any(
-        k in cleaned_lower.split() for k in kata_keluhan_kontak
-    ):
-        intent = "konsultasi_server" if "server" in cleaned_lower else "umum_llm"
-
-    frasa_tanya_fitur = (
-        "ini fitur apa",
-        "fitur apa",
-        "bisa apa",
-        "kamu siapa",
-        "siapa ini",
-        "apa ini",
-    )
-    if intent == "di_luar_cakupan" and any(
-        f in cleaned_lower for f in frasa_tanya_fitur
-    ):
-        intent = "umum_llm"
-
-    # Alur 1: Pertanyaan di luar cakupan bisnis -> tolak sopan langsung (hemat kuota LLM)
-    if intent == "di_luar_cakupan":
-        return ChatResponse(
-            reply=(
-                "Maaf, saya hanya dapat membantu pertanyaan seputar layanan PT Andalan Rapih Sejahtera "
-                "(IT Solution, server on-premise, dan jasa 3D Printing). Ada yang bisa saya bantu terkait layanan kami?"
-            ),
-            model_used=LLM_MODEL,
-        )
-
-    # Alur 2: Keluhan atau permintaan kontak pimpinan -> eskalasi langsung ke PIC resmi
-    if intent == "keluhan_pic":
-        kata_keluhan_saja = {
-            "komplain",
-            "keluhan",
-            "rusak",
-            "cacat",
-            "retak",
-            "patah",
-            "telat",
-            "terlambat",
-            "error",
-            "mati",
-            "down",
-            "gangguan",
-            "kecewa",
-            "klaim",
-        }
-        is_keluhan = any(k in cleaned_lower.split() for k in kata_keluhan_saja)
-        pembuka = (
-            "Mohon maaf atas ketidaknyamanan atau kendala yang Anda alami. "
-            "Untuk penanganan keluhan, klaim garansi, maupun negosiasi langsung, silakan hubungi PIC resmi kami:\n"
-            if is_keluhan
-            else "Untuk informasi kontak, negosiasi, maupun diskusi lanjut, silakan hubungi PIC resmi kami:\n"
-        )
-        return ChatResponse(
-            reply=(
-                f"{pembuka}"
-                f"- **{PIC_NAME}** ({PIC_ROLE})\n"
-                f"- **WhatsApp:** {PIC_WHATSAPP}\n"
-                f"- **Email:** {PIC_EMAIL}"
-            ),
-            model_used=LLM_MODEL,
-        )
-
-    # Alur 3: Konsultasi Server -> Deteksi budget + simulasi nyata dari model part server
-    if intent == "konsultasi_server":
-        budget_terdeteksi: Optional[float] = None
-        match_juta = re.search(
-            r"(?:rp\s*)?(\d+(?:[.,]\d+)?)\s*(?:jt|juta)\b", cleaned_lower
-        )
-        if match_juta:
-            budget_terdeteksi = float(match_juta.group(1).replace(",", ".")) * 1_000_000
-
-        simulasi = recommend_server_parts(
-            RecommendServerRequest(
-                use_case=user_text,
-                budget_idr=budget_terdeteksi,
-                notes=user_text,
-            )
-        )
-        specs = simulasi.estimated_specs
-        komponen_list = specs.get("daftar_komponen", [])
-
-        # Jika input terlalu singkat/umum sehingga butuh klarifikasi, pakai simulasi paket dasar
-        if not komponen_list and model_server_bundle is not None:
-            from server_data import recommender as server_recommender
-
-            catalog_df = model_server_bundle["catalog_df"]
-            req_data = dict(model_server_bundle.get("template_req", {}))
-            req_data["request_id"] = "API-CHAT-DEFAULT"
-            req_data["request_text"] = "server file sharing kantor 10 orang"
-            req_data["use_case"] = "file_server"
-            if budget_terdeteksi is not None and "budget_idr" in req_data:
-                req_data["budget_idr"] = budget_terdeteksi
-            if "condition_pref" in req_data:
-                req_data["condition_pref"] = "any"
-
-            hasil_default = server_recommender.recommend(req_data, catalog_df)
-            part_lookup = (
-                catalog_df.set_index("part_id").to_dict(orient="index")
-                if "part_id" in catalog_df.columns
-                else {}
-            )
-            komponen_list = []
-            for part_id, qty in hasil_default.get("config", []):
-                info = part_lookup.get(part_id, {})
-                harga_satuan = info.get("price_idr", 0)
-                komponen_list.append(
-                    {
-                        "category": info.get("category") or info.get("type") or "-",
-                        "name": format_catalog_part_name(info, part_id),
-                        "qty": qty,
-                        "subtotal_idr": (
-                            harga_satuan * qty if pd.notna(harga_satuan) else 0
-                        ),
-                    }
-                )
-            specs = {
-                "form_factor": hasil_default.get("form", "tower"),
-                "tier": hasil_default.get("tier", "hemat"),
-                "storage_layout": hasil_default.get("storage_desc", ""),
-                "total_estimasi_idr": hasil_default.get("total_price_idr", 0),
-                "daftar_komponen": komponen_list,
-            }
-            simulasi.use_case = "file_server (paket awal)"
-
-        total_paket = int(specs.get("total_estimasi_idr", 0))
-        if komponen_list:
-            daftar_ringkas = "\n".join(
-                f"  - {p['category']}: {p['name']} (x{p['qty']})" for p in komponen_list
-            )
-            if (
-                budget_terdeteksi is not None
-                and total_paket > 0
-                and budget_terdeteksi < total_paket
-            ):
-                catatan_budget = (
-                    f"Catatan Budget: Anggaran klien (Rp{int(budget_terdeteksi):,}) di bawah "
-                    f"estimasi paket awal server on-premise pada katalog (Rp{total_paket:,}). "
-                    "Jelaskan singkat dan wajar bahwa paket awal katalog mulai dari angka tersebut. "
-                    "Tulis nama komponen saja tanpa kode ID internal, tanpa menyebut cloud, dan tanpa penutup panjang."
-                )
-            else:
-                catatan_budget = (
-                    "Sebutkan Total Estimasi Paket Awal dan komponen utamanya secara singkat "
-                    "(tulis nama komponen saja tanpa kode ID internal, tanpa menyebut cloud, dan tanpa penutup panjang)."
-                )
-
-            catalog_context = (
-                f"Hasil Simulasi Model Rekomendasi Part Server (Kategori: {simulasi.use_case}):\n"
-                f"- Total Estimasi Paket Awal: Rp{total_paket:,}\n"
-                f"- Form Factor & Tier: {specs.get('form_factor')} ({specs.get('tier')})\n"
-                f"- Layout Storage: {specs.get('storage_layout')}\n"
-                f"- Daftar Komponen:\n{daftar_ringkas}\n"
-                f"{catatan_budget}"
-            )
-        else:
-            catalog_context = (
-                "Fokus layanan IT Solution: server on-premise (CCTV/NVR, NAS, Database/ERP, Web Hosting) "
-                "lebih hemat biaya jangka panjang dibanding cloud. Jelaskan singkat tanpa kalimat penutup bertele-tele."
-            )
-
-    # Alur 4: Pemesanan & Garansi
-    elif intent == "pemesanan_garansi":
-        catalog_context = (
-            "SOP Resmi: Konsultasi -> MoU -> DP 40%-50% & pelunasan akhir -> "
-            "Garansi 1 bulan -> Opsi Technical Support mulai Rp2.000.000/bulan."
-        )
-
-    # Alur 5: Produk 3D Printing & Umum -> Ambil dari katalog 3D
-    else:
-        top_k = 3 if intent == "tanya_produk_3d" else 2
-        matched_products = search_3d_catalog(query=user_text, top_k=top_k)
-        if matched_products:
-            catalog_context = "\n".join(
-                f"- {p['title']} (ID: {p['design_id']}, Material: {p['recommended_material']}, "
-                f"Estimasi Harga: Rp{int(p['est_price_idr']):,}, Tren: {p['trend_tier']})"
-                for p in matched_products
-            )
-        else:
-            catalog_context = (
-                "Tidak ditemukan produk spesifik yang cocok di katalog saat ini."
-            )
-
-    augmented_context = f"[INTENT TERDETEKSI: {intent}]\n{catalog_context}"
+    context_text = build_chat_context(user_text)
     reply_text = generate_llm_reply(
-        user_message=user_text, catalog_context=augmented_context
+        user_message=user_text, catalog_context=context_text
     )
     return ChatResponse(
         reply=reply_text,
